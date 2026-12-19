@@ -787,6 +787,48 @@ test_with_both_regex_modes_and_fixed_strings!(
     }
 );
 
+#[test]
+fn test_no_ignore_keeps_hidden_and_explicit_exclusions_separate() -> anyhow::Result<()> {
+    use std::{fs, process::Command};
+
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("project");
+    fs::create_dir_all(dir.join(".git"))?;
+    fs::create_dir_all(dir.join(".venv"))?;
+    fs::write(dir.join(".gitignore"), ".venv/\n")?;
+    fs::write(dir.join(".ignore"), "ignored.txt\n")?;
+
+    for (flags, expected) in [
+        (vec!["--hidden"], ["old", "old"]),
+        (vec!["--no-ignore"], ["new", "old"]),
+        (vec!["--no-ignore", "--hidden"], ["new", "new"]),
+    ] {
+        for file in [
+            "ignored.txt",
+            ".venv/test.txt",
+            ".git/test.txt",
+            "excluded.txt",
+        ] {
+            fs::write(dir.join(file), "old")?;
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_scooter"))
+            .env("HOME", temp.path())
+            .env("XDG_CACHE_HOME", temp.path())
+            .args(["--no-tui", "--no-stdin", "-s", "old", "-r", "new"])
+            .args(["--files-to-exclude", "excluded.txt", "--config-dir"])
+            .arg(temp.path())
+            .args(flags)
+            .arg(&dir)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(dir.join("ignored.txt"))?, expected[0]);
+        assert_eq!(fs::read_to_string(dir.join(".venv/test.txt"))?, expected[1]);
+        assert_eq!(fs::read_to_string(dir.join(".git/test.txt"))?, "old");
+        assert_eq!(fs::read_to_string(dir.join("excluded.txt"))?, "old");
+    }
+    Ok(())
+}
+
 test_with_both_regex_modes_and_fixed_strings!(
     test_headless_hidden_files,
     |advanced_regex, fixed_strings| async move {

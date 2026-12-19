@@ -349,6 +349,7 @@ pub struct ParsedDirConfig {
 pub struct FileSearcher {
     search_config: ParsedSearchConfig,
     dir_config: ParsedDirConfig,
+    include_ignored: bool,
 }
 
 impl FileSearcher {
@@ -356,7 +357,14 @@ impl FileSearcher {
         Self {
             search_config,
             dir_config,
+            include_ignored: false,
         }
+    }
+
+    /// Include paths excluded by ignore files without overriding hidden or glob settings.
+    pub fn include_ignored(mut self, include: bool) -> Self {
+        self.include_ignored = include;
+        self
     }
 
     fn build_walker(&self) -> ignore::WalkParallel {
@@ -365,6 +373,8 @@ impl FileSearcher {
             .min(12);
 
         WalkBuilder::new(&self.dir_config.root_dir)
+            // Standard filters also control hidden files, so set that option separately.
+            .standard_filters(!self.include_ignored)
             .hidden(!self.dir_config.include_hidden)
             .overrides(self.dir_config.overrides.clone())
             .threads(num_threads)
