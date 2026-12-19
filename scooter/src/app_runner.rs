@@ -126,7 +126,14 @@ impl SnapshotProvider<TestBackend> for TestSnapshotProvider {
 }
 
 impl AppRunner<CrosstermBackend<io::Stdout>, CrosstermEventStream, NoOpSnapshotProvider> {
-    pub fn new_runner(mut app_config: AppConfig<'_>) -> anyhow::Result<Self> {
+    pub fn new_runner(app_config: AppConfig<'_>) -> anyhow::Result<Self> {
+        Self::new_runner_with_ignored_files(app_config, false)
+    }
+
+    fn new_runner_with_ignored_files(
+        mut app_config: AppConfig<'_>,
+        include_ignored: bool,
+    ) -> anyhow::Result<Self> {
         let backend = CrosstermBackend::new(io::stdout());
         let event_stream = CrosstermEventStream::new();
         let snapshot_provider = NoOpSnapshotProvider;
@@ -146,12 +153,13 @@ impl AppRunner<CrosstermBackend<io::Stdout>, CrosstermEventStream, NoOpSnapshotP
         app_config.app_run_config.interpret_escape_sequences =
             user_config.search.interpret_escape_sequences;
 
-        Self::new(
+        Self::new_with_ignored_files(
             app_config,
             user_config,
             backend,
             event_stream,
             snapshot_provider,
+            include_ignored,
         )
     }
 }
@@ -302,17 +310,36 @@ where
         event_stream: E,
         snapshot_provider: S,
     ) -> anyhow::Result<Self> {
+        Self::new_with_ignored_files(
+            app_config,
+            config,
+            backend,
+            event_stream,
+            snapshot_provider,
+            false,
+        )
+    }
+
+    fn new_with_ignored_files(
+        app_config: AppConfig<'_>,
+        config: Config,
+        backend: B,
+        event_stream: E,
+        snapshot_provider: S,
+        include_ignored: bool,
+    ) -> anyhow::Result<Self> {
         let input_source = if let Some(stdin_content) = app_config.stdin_content {
             InputSource::Stdin(Arc::new(stdin_content))
         } else {
             InputSource::Directory(app_config.directory.clone())
         };
 
-        let app = App::new(
+        let app = App::new_with_ignored_files(
             input_source,
             &app_config.search_field_values,
             app_config.app_run_config,
             config,
+            include_ignored,
         )?;
         let terminal = Terminal::new(backend)?;
         let tui = Tui::new(terminal);
@@ -542,7 +569,14 @@ pub fn format_replacement_results(
 }
 
 pub async fn run_app_tui(app_config: AppConfig<'_>) -> anyhow::Result<Option<String>> {
-    let mut runner = AppRunner::new_runner(app_config)?;
+    run_app_tui_with_ignored_files(app_config, false).await
+}
+
+pub async fn run_app_tui_with_ignored_files(
+    app_config: AppConfig<'_>,
+    include_ignored: bool,
+) -> anyhow::Result<Option<String>> {
+    let mut runner = AppRunner::new_runner_with_ignored_files(app_config, include_ignored)?;
     runner.init()?;
     let mut exit_state = runner.run_event_loop().await?;
     runner.cleanup()?;

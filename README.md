@@ -32,6 +32,8 @@ You can use custom themes for syntax highlighting (see [here](#syntax_highlighti
 A set of keymappings will be shown at the bottom of the window: these vary slightly depending on the screen you're on.
 
 When searching through files, scooter respects both `.gitignore` and `.ignore` files.
+Use `--no-ignore` to skip ignore rules. For example, use `--hidden --no-ignore` to search an ignored `.venv` directory.
+Explicit file filters still apply, and `.git` directories remain excluded unless you also pass `--include-git-folders`.
 
 You can add capture groups to the search regex and use them in the replacement string: for instance, if you use `(\d) - (\w+)` for the search text and `($2) "$1"` as the replacement, then `9 - foo` would be replaced with `(foo) "9"`.
 

@@ -470,6 +470,7 @@ pub struct DirSearchKey {
     include_globs: String,
     exclude_globs: String,
     include_hidden: bool,
+    include_ignored: bool,
     include_git_folders: bool,
     directory: PathBuf,
 }
@@ -694,6 +695,7 @@ pub struct App {
     pub searcher: Option<Searcher>,
     pub input_source: InputSource,
     pub run_config: AppRunConfig,
+    include_ignored: bool,
     pub event_channels: EventChannels,
     pub ui_state: UIState,
     file_content_provider: Arc<dyn FileContentProvider>,
@@ -1008,6 +1010,23 @@ impl<'a> App {
         app_run_config: AppRunConfig,
         config: Config,
     ) -> anyhow::Result<Self> {
+        Self::new_with_ignored_files(
+            input_source,
+            search_field_values,
+            app_run_config,
+            config,
+            false,
+        )
+    }
+
+    /// Configure ignore rules before any initial search starts.
+    pub fn new_with_ignored_files(
+        input_source: InputSource,
+        search_field_values: &SearchFieldValues<'a>,
+        app_run_config: AppRunConfig,
+        config: Config,
+        include_ignored: bool,
+    ) -> anyhow::Result<Self> {
         let search_fields = SearchFields::with_values(
             search_field_values,
             config.search.disable_prepopulated_fields,
@@ -1030,6 +1049,7 @@ impl<'a> App {
             searcher: None,
             input_source,
             run_config: app_run_config,
+            include_ignored,
             event_channels: EventChannels::new(),
             ui_state: UIState::new(Screen::SearchFields(search_fields_state)),
             file_content_provider: default_file_content_provider(),
@@ -1125,11 +1145,12 @@ impl<'a> App {
         self.file_content_provider.clear();
         let provider = Arc::clone(&self.file_content_provider);
 
-        *self = Self::new(
+        *self = Self::new_with_ignored_files(
             self.input_source.clone(), // TODO: avoid cloning
             &SearchFieldValues::default(),
             run_config,
             std::mem::take(&mut self.config),
+            self.include_ignored,
         )
         .expect("App initialisation errors should have been detected on initial construction");
         self.file_content_provider = provider;
@@ -2033,6 +2054,7 @@ impl<'a> App {
                 include_globs: self.search_fields.include_files().text().to_owned(),
                 exclude_globs: self.search_fields.exclude_files().text().to_owned(),
                 include_hidden: self.run_config.include_hidden,
+                include_ignored: self.include_ignored,
                 include_git_folders: self.run_config.include_git_folders,
                 directory: directory.clone(),
             }),
@@ -2081,7 +2103,8 @@ impl<'a> App {
                     let file_searcher = FileSearcher::new(
                         search_config,
                         dir_config.expect("Found None dir_config when searching through files"),
-                    );
+                    )
+                    .include_ignored(self.include_ignored);
                     Some(Searcher::FileSearcher(file_searcher))
                 }
                 InputSource::Stdin(_) => Some(Searcher::TextSearcher { search_config }),
