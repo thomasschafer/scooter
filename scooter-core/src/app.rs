@@ -470,6 +470,7 @@ pub struct DirSearchKey {
     include_globs: String,
     exclude_globs: String,
     include_hidden: bool,
+    include_ignored: bool,
     include_git_folders: bool,
     directory: PathBuf,
 }
@@ -593,6 +594,7 @@ struct Toast {
 #[allow(clippy::struct_excessive_bools)]
 pub struct AppRunConfig {
     pub include_hidden: bool,
+    pub include_ignored: bool,
     pub include_git_folders: bool,
     pub advanced_regex: bool,
     pub multiline: bool,
@@ -608,6 +610,7 @@ impl Default for AppRunConfig {
     fn default() -> Self {
         Self {
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
             advanced_regex: false,
             multiline: false,
@@ -1879,6 +1882,7 @@ impl<'a> App {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> EventHandlingResult {
         let command = match self.handle_special_cases(key_event) {
             Left(command) => command,
@@ -1922,6 +1926,15 @@ impl<'a> App {
                         }
                         self.run_config.include_hidden = !self.run_config.include_hidden;
                         self.show_toggle_toast("Hidden files", self.run_config.include_hidden);
+                        self.perform_search_background();
+                        EventHandlingResult::Rerender
+                    }
+                    CommandSearchFields::ToggleIgnoredFiles => {
+                        if matches!(self.input_source, InputSource::Stdin(_)) {
+                            return EventHandlingResult::None;
+                        }
+                        self.run_config.include_ignored = !self.run_config.include_ignored;
+                        self.show_toggle_toast("Ignored files", self.run_config.include_ignored);
                         self.perform_search_background();
                         EventHandlingResult::Rerender
                     }
@@ -2033,6 +2046,7 @@ impl<'a> App {
                 include_globs: self.search_fields.include_files().text().to_owned(),
                 exclude_globs: self.search_fields.exclude_files().text().to_owned(),
                 include_hidden: self.run_config.include_hidden,
+                include_ignored: self.run_config.include_ignored,
                 include_git_folders: self.run_config.include_git_folders,
                 directory: directory.clone(),
             }),
@@ -2065,6 +2079,7 @@ impl<'a> App {
                 include_globs: Some(self.search_fields.include_files().text()),
                 exclude_globs: Some(self.search_fields.exclude_files().text()),
                 include_hidden: self.run_config.include_hidden,
+                include_ignored: self.run_config.include_ignored,
                 include_git_folders: self.run_config.include_git_folders,
                 directory: directory.clone(),
             }),
@@ -2374,6 +2389,11 @@ impl<'a> App {
                     keys.push(keymap!(
                         search.toggle_hidden_files,
                         "toggle hidden files",
+                        Show::FullOnly,
+                    ));
+                    keys.push(keymap!(
+                        search.toggle_ignored_files,
+                        "toggle ignored files",
                         Show::FullOnly,
                     ));
                 }
