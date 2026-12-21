@@ -894,13 +894,14 @@ test_with_both_regex_modes_and_fixed_strings!(
     test_headless_ignored_files,
     |advanced_regex, fixed_strings| async move {
         // `.git/config` and `excluded.log` should never be replaced
-        let cases: [(bool, bool, &[&str]); 3] = [
-            // (include_hidden, include_ignored, replaced_files)
-            (true, false, &["visible.txt"]),
+        let cases: [(bool, bool, &[&str], &str); 3] = [
+            // (include_hidden, include_ignored, replaced_files, output)
+            (true, false, &["visible.txt"], "Success: 1 file updated\n"),
             (
                 false,
                 true,
                 &["visible.txt", "gitignored.log", "ignored.txt"],
+                "Success: 3 files updated\n",
             ),
             (
                 true,
@@ -911,10 +912,11 @@ test_with_both_regex_modes_and_fixed_strings!(
                     "ignored.txt",
                     ".venv/lib.py",
                 ],
+                "Success: 4 files updated\n",
             ),
         ];
 
-        for (include_hidden, include_ignored, replaced_files) in cases {
+        for (include_hidden, include_ignored, replaced_files, output) in cases {
             let temp_dir = create_test_files!(
                 ".gitignore" => text!("*.log", ".venv/"),
                 ".ignore" => text!("ignored.txt"),
@@ -943,7 +945,7 @@ test_with_both_regex_modes_and_fixed_strings!(
                 ..default_dir_config(temp_dir.path())
             };
 
-            run_headless(search_config, dir_config)?;
+            assert_eq!(run_headless(search_config, dir_config)?, output);
 
             let expected = |file| {
                 if replaced_files.contains(&file) {
