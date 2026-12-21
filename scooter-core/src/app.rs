@@ -594,6 +594,7 @@ struct Toast {
 #[allow(clippy::struct_excessive_bools)]
 pub struct AppRunConfig {
     pub include_hidden: bool,
+    pub include_ignored: bool,
     pub include_git_folders: bool,
     pub advanced_regex: bool,
     pub multiline: bool,
@@ -609,6 +610,7 @@ impl Default for AppRunConfig {
     fn default() -> Self {
         Self {
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
             advanced_regex: false,
             multiline: false,
@@ -695,7 +697,6 @@ pub struct App {
     pub searcher: Option<Searcher>,
     pub input_source: InputSource,
     pub run_config: AppRunConfig,
-    include_ignored: bool,
     pub event_channels: EventChannels,
     pub ui_state: UIState,
     file_content_provider: Arc<dyn FileContentProvider>,
@@ -1010,23 +1011,6 @@ impl<'a> App {
         app_run_config: AppRunConfig,
         config: Config,
     ) -> anyhow::Result<Self> {
-        Self::new_with_ignored_files(
-            input_source,
-            search_field_values,
-            app_run_config,
-            config,
-            false,
-        )
-    }
-
-    /// Configure ignore rules before any initial search starts.
-    pub fn new_with_ignored_files(
-        input_source: InputSource,
-        search_field_values: &SearchFieldValues<'a>,
-        app_run_config: AppRunConfig,
-        config: Config,
-        include_ignored: bool,
-    ) -> anyhow::Result<Self> {
         let search_fields = SearchFields::with_values(
             search_field_values,
             config.search.disable_prepopulated_fields,
@@ -1049,7 +1033,6 @@ impl<'a> App {
             searcher: None,
             input_source,
             run_config: app_run_config,
-            include_ignored,
             event_channels: EventChannels::new(),
             ui_state: UIState::new(Screen::SearchFields(search_fields_state)),
             file_content_provider: default_file_content_provider(),
@@ -1145,12 +1128,11 @@ impl<'a> App {
         self.file_content_provider.clear();
         let provider = Arc::clone(&self.file_content_provider);
 
-        *self = Self::new_with_ignored_files(
+        *self = Self::new(
             self.input_source.clone(), // TODO: avoid cloning
             &SearchFieldValues::default(),
             run_config,
             std::mem::take(&mut self.config),
-            self.include_ignored,
         )
         .expect("App initialisation errors should have been detected on initial construction");
         self.file_content_provider = provider;
@@ -1900,6 +1882,7 @@ impl<'a> App {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> EventHandlingResult {
         let command = match self.handle_special_cases(key_event) {
             Left(command) => command,
@@ -1943,6 +1926,15 @@ impl<'a> App {
                         }
                         self.run_config.include_hidden = !self.run_config.include_hidden;
                         self.show_toggle_toast("Hidden files", self.run_config.include_hidden);
+                        self.perform_search_background();
+                        EventHandlingResult::Rerender
+                    }
+                    CommandSearchFields::ToggleIgnoredFiles => {
+                        if matches!(self.input_source, InputSource::Stdin(_)) {
+                            return EventHandlingResult::None;
+                        }
+                        self.run_config.include_ignored = !self.run_config.include_ignored;
+                        self.show_toggle_toast("Ignored files", self.run_config.include_ignored);
                         self.perform_search_background();
                         EventHandlingResult::Rerender
                     }
@@ -2054,7 +2046,7 @@ impl<'a> App {
                 include_globs: self.search_fields.include_files().text().to_owned(),
                 exclude_globs: self.search_fields.exclude_files().text().to_owned(),
                 include_hidden: self.run_config.include_hidden,
-                include_ignored: self.include_ignored,
+                include_ignored: self.run_config.include_ignored,
                 include_git_folders: self.run_config.include_git_folders,
                 directory: directory.clone(),
             }),
@@ -2087,6 +2079,7 @@ impl<'a> App {
                 include_globs: Some(self.search_fields.include_files().text()),
                 exclude_globs: Some(self.search_fields.exclude_files().text()),
                 include_hidden: self.run_config.include_hidden,
+                include_ignored: self.run_config.include_ignored,
                 include_git_folders: self.run_config.include_git_folders,
                 directory: directory.clone(),
             }),
@@ -2103,8 +2096,7 @@ impl<'a> App {
                     let file_searcher = FileSearcher::new(
                         search_config,
                         dir_config.expect("Found None dir_config when searching through files"),
-                    )
-                    .include_ignored(self.include_ignored);
+                    );
                     Some(Searcher::FileSearcher(file_searcher))
                 }
                 InputSource::Stdin(_) => Some(Searcher::TextSearcher { search_config }),
@@ -2397,6 +2389,11 @@ impl<'a> App {
                     keys.push(keymap!(
                         search.toggle_hidden_files,
                         "toggle hidden files",
+                        Show::FullOnly,
+                    ));
+                    keys.push(keymap!(
+                        search.toggle_ignored_files,
+                        "toggle ignored files",
                         Show::FullOnly,
                     ));
                 }

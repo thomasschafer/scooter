@@ -12,13 +12,17 @@ use scooter_core::{
     app::AppRunConfig,
     config,
     fields::{FieldValue, SearchFieldValues},
-    run,
 };
 
-use scooter::{
-    app_runner::{AppConfig, run_app_tui_with_ignored_files},
-    logging::{DEFAULT_LOG_LEVEL, setup_logging},
-};
+use app_runner::{AppConfig, run_app_tui};
+use headless::{run_headless, run_headless_with_stdin};
+use logging::{DEFAULT_LOG_LEVEL, setup_logging};
+
+mod app_runner;
+mod headless;
+mod logging;
+mod tui;
+mod ui;
 
 #[derive(Parser, Debug)]
 #[command(about = "Interactive find and replace TUI.")]
@@ -33,8 +37,8 @@ struct Args {
     #[arg(short = '.', long, action = clap::ArgAction::SetTrue)]
     hidden: bool,
 
-    /// Skip ignore rules such as .gitignore and .ignore. Use --hidden to include hidden files
-    #[arg(long)]
+    /// Include files and directories excluded by ignore files, such as `.gitignore` and `.ignore`
+    #[arg(long, action = clap::ArgAction::SetTrue)]
     no_ignore: bool,
 
     /// Include `.git` folders (both at the root and in subdirectories)
@@ -236,6 +240,7 @@ impl<'a> TryFrom<&'a Args> for AppConfig<'a> {
             search_field_values: args.into(),
             app_run_config: AppRunConfig {
                 include_hidden: args.hidden,
+                include_ignored: args.no_ignore,
                 include_git_folders: args.include_git_folders,
                 advanced_regex: args.advanced_regex,
                 multiline: args.multiline,
@@ -294,17 +299,13 @@ async fn main() -> anyhow::Result<()> {
 
     let results = if args.no_tui {
         let results = if let Some(stdin_content) = config.stdin_content {
-            run::find_and_replace_text(&stdin_content, search_config_from_args(&args)?)?
+            run_headless_with_stdin(&stdin_content, search_config_from_args(&args)?)?
         } else {
-            run::find_and_replace_with_ignored_files(
-                search_config_from_args(&args)?,
-                dir_config_from_args(&args),
-                args.no_ignore,
-            )?
+            run_headless(search_config_from_args(&args)?, dir_config_from_args(&args))?
         };
         Some(results)
     } else {
-        run_app_tui_with_ignored_files(config, args.no_ignore).await?
+        run_app_tui(config).await?
     };
 
     if let Some(results) = results {
@@ -319,6 +320,7 @@ fn dir_config_from_args(args: &Args) -> DirConfig<'_> {
         include_globs: args.files_to_include.as_deref(),
         exclude_globs: args.files_to_exclude.as_deref(),
         include_hidden: args.hidden,
+        include_ignored: args.no_ignore,
         include_git_folders: args.include_git_folders,
         directory: args.directory.clone(),
     }
@@ -374,14 +376,6 @@ mod tests {
             config_dir: None,
             editor_command: None,
         }
-    }
-
-    #[test]
-    fn test_no_ignore_applies_only_to_files() {
-        let args = Args::try_parse_from(["scooter", "--no-ignore", "--no-stdin"]).unwrap();
-        let config = AppConfig::try_from(&args).unwrap();
-        assert!(!config.app_run_config.include_hidden);
-        assert!(validate_stdin_usage(&args, Some("text")).is_err());
     }
 
     #[test]
@@ -562,6 +556,20 @@ mod tests {
         assert!(config.app_run_config.immediate_search);
         assert!(config.app_run_config.immediate_replace);
         assert!(config.app_run_config.print_results);
+    }
+
+    #[test]
+    fn test_no_ignore_includes_ignored_files() {
+        for no_ignore in [false, true] {
+            let args = Args {
+                no_ignore,
+                ..default_args()
+            };
+            let config = AppConfig::try_from(&args).unwrap();
+
+            assert_eq!(config.app_run_config.include_ignored, no_ignore);
+            assert_eq!(dir_config_from_args(&args).include_ignored, no_ignore);
+        }
     }
 
     #[test]

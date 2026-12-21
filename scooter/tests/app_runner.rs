@@ -3179,6 +3179,149 @@ test_with_both_regex_modes!(
 );
 
 test_with_both_regex_modes!(
+    test_includes_ignored_files_with_flag,
+    |advanced_regex: bool| async move {
+        let temp_dir = create_test_files!(
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This is a text file",
+            ),
+            "ignored.txt" => text!(
+                "This is an ignored file",
+            )
+        );
+
+        let config = AppConfig {
+            directory: temp_dir.path().to_path_buf(),
+            app_run_config: AppRunConfig {
+                include_ignored: true,
+                advanced_regex,
+                ..AppRunConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 2"), 1000).await?;
+
+        // Ignored files should still be included after resetting
+        send_key_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL, &event_sender);
+        wait_for_match_impl(&mut snapshot_rx, Pattern::string("Results: 2"), false, 1000).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 2.*Search complete"),
+            1000,
+        )
+        .await?;
+
+        send_key(KeyCode::Enter, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+
+        assert_test_files!(
+            temp_dir,
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This REPLACED a text file",
+            ),
+            "ignored.txt" => text!(
+                "This REPLACED an ignored file",
+            )
+        );
+
+        shutdown(event_sender, run_handle).await
+    }
+);
+
+test_with_both_regex_modes!(
+    test_toggle_ignored_files_keybinding,
+    |advanced_regex: bool| async move {
+        let temp_dir = create_test_files!(
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This is a text file",
+            ),
+            "ignored.txt" => text!(
+                "This is an ignored file",
+            )
+        );
+
+        let config = AppConfig {
+            directory: temp_dir.path().to_path_buf(),
+            app_run_config: AppRunConfig {
+                advanced_regex,
+                ..AppRunConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1"), 100).await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: ON"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 2"), 1000).await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: OFF"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1"), 1000).await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: ON"), 100).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 2.*Search complete"),
+            1000,
+        )
+        .await?;
+
+        send_key(KeyCode::Enter, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+
+        assert_test_files!(
+            temp_dir,
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This REPLACED a text file",
+            ),
+            "ignored.txt" => text!(
+                "This REPLACED an ignored file",
+            )
+        );
+
+        shutdown(event_sender, run_handle).await
+    }
+);
+
+test_with_both_regex_modes!(
     test_toggle_multiline_keybinding,
     |advanced_regex: bool| async move {
         let temp_dir = create_test_files!(

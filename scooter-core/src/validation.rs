@@ -30,6 +30,7 @@ pub struct DirConfig<'a> {
     pub exclude_globs: Option<&'a str>,
     pub directory: PathBuf,
     pub include_hidden: bool,
+    pub include_ignored: bool,
     pub include_git_folders: bool,
 }
 pub trait ValidationErrorHandler {
@@ -246,6 +247,7 @@ fn parse_overrides<H: ValidationErrorHandler>(
         overrides: overrides.build()?,
         root_dir: dir_config.directory,
         include_hidden: dir_config.include_hidden,
+        include_ignored: dir_config.include_ignored,
     }))
 }
 
@@ -303,6 +305,7 @@ mod tests {
             exclude_globs: None,
             directory: std::env::temp_dir(),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
         let mut error_handler = SimpleErrorHandler::new();

@@ -27,6 +27,7 @@ pub(crate) enum CommandGeneral {
 pub(crate) enum CommandSearchFields {
     TogglePreviewWrapping,
     ToggleHiddenFiles,
+    ToggleIgnoredFiles,
     ToggleMultiline,
     ToggleInterpretEscapeSequences,
     SearchFocusFields(CommandSearchFocusFields),
@@ -138,6 +139,10 @@ impl KeyMap {
                     CommandSearchFields::TogglePreviewWrapping
                 ),
                 (toggle_hidden_files, CommandSearchFields::ToggleHiddenFiles),
+                (
+                    toggle_ignored_files,
+                    CommandSearchFields::ToggleIgnoredFiles
+                ),
                 (toggle_multiline, CommandSearchFields::ToggleMultiline),
                 (
                     toggle_interpret_escape_sequences,

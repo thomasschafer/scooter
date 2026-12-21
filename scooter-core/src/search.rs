@@ -343,13 +343,14 @@ pub struct ParsedDirConfig {
     pub root_dir: PathBuf,
     /// Whether to include hidden files/directories in the search
     pub include_hidden: bool,
+    /// Whether to include files/directories excluded by ignore files such as `.gitignore`
+    pub include_ignored: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct FileSearcher {
     search_config: ParsedSearchConfig,
     dir_config: ParsedDirConfig,
-    include_ignored: bool,
 }
 
 impl FileSearcher {
@@ -357,14 +358,7 @@ impl FileSearcher {
         Self {
             search_config,
             dir_config,
-            include_ignored: false,
         }
-    }
-
-    /// Include paths excluded by ignore files without overriding hidden or glob settings.
-    pub fn include_ignored(mut self, include: bool) -> Self {
-        self.include_ignored = include;
-        self
     }
 
     fn build_walker(&self) -> ignore::WalkParallel {
@@ -373,8 +367,8 @@ impl FileSearcher {
             .min(12);
 
         WalkBuilder::new(&self.dir_config.root_dir)
-            // Standard filters also control hidden files, so set that option separately.
-            .standard_filters(!self.include_ignored)
+            // Must come before `hidden`, which it also sets
+            .standard_filters(!self.dir_config.include_ignored)
             .hidden(!self.dir_config.include_hidden)
             .overrides(self.dir_config.overrides.clone())
             .threads(num_threads)
@@ -415,6 +409,7 @@ impl FileSearcher {
     ///     overrides: Override::empty(),
     ///     root_dir: PathBuf::from("."),
     ///     include_hidden: false,
+    ///     include_ignored: false,
     /// };
     /// let searcher = FileSearcher::new(search_config, dir_config);
     /// let cancelled = AtomicBool::new(false);

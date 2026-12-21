@@ -12,6 +12,7 @@ fn default_dir_config(directory: &std::path::Path) -> DirConfig<'static> {
         include_globs: Some(""),
         exclude_globs: Some(""),
         include_hidden: false,
+        include_ignored: false,
         include_git_folders: false,
     }
 }
@@ -213,6 +214,7 @@ test_with_both_regex_modes!(
             include_globs: Some("logs.txt"),
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -274,6 +276,7 @@ async fn test_headless_advanced_regex_features() -> anyhow::Result<()> {
         include_globs: Some("code.rs"),
         exclude_globs: Some(""),
         include_hidden: false,
+        include_ignored: false,
         include_git_folders: false,
     };
 
@@ -296,6 +299,7 @@ async fn test_headless_advanced_regex_features() -> anyhow::Result<()> {
         include_globs: Some("*.md"),
         exclude_globs: Some(""),
         include_hidden: false,
+        include_ignored: false,
         include_git_folders: false,
     };
 
@@ -318,6 +322,7 @@ async fn test_headless_advanced_regex_features() -> anyhow::Result<()> {
         include_globs: Some("*.csv"),
         exclude_globs: Some(""),
         include_hidden: false,
+        include_ignored: false,
         include_git_folders: false,
     };
 
@@ -390,6 +395,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("**/*.rs"),
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -437,6 +443,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("**/*.rs"),
             exclude_globs: Some("tests/**"),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -484,6 +491,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("**/*.md,**/*.txt"),
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -787,48 +795,6 @@ test_with_both_regex_modes_and_fixed_strings!(
     }
 );
 
-#[test]
-fn test_no_ignore_keeps_hidden_and_explicit_exclusions_separate() -> anyhow::Result<()> {
-    use std::{fs, process::Command};
-
-    let temp = tempfile::tempdir()?;
-    let dir = temp.path().join("project");
-    fs::create_dir_all(dir.join(".git"))?;
-    fs::create_dir_all(dir.join(".venv"))?;
-    fs::write(dir.join(".gitignore"), ".venv/\n")?;
-    fs::write(dir.join(".ignore"), "ignored.txt\n")?;
-
-    for (flags, expected) in [
-        (vec!["--hidden"], ["old", "old"]),
-        (vec!["--no-ignore"], ["new", "old"]),
-        (vec!["--no-ignore", "--hidden"], ["new", "new"]),
-    ] {
-        for file in [
-            "ignored.txt",
-            ".venv/test.txt",
-            ".git/test.txt",
-            "excluded.txt",
-        ] {
-            fs::write(dir.join(file), "old")?;
-        }
-        let output = Command::new(env!("CARGO_BIN_EXE_scooter"))
-            .env("HOME", temp.path())
-            .env("XDG_CACHE_HOME", temp.path())
-            .args(["--no-tui", "--no-stdin", "-s", "old", "-r", "new"])
-            .args(["--files-to-exclude", "excluded.txt", "--config-dir"])
-            .arg(temp.path())
-            .args(flags)
-            .arg(&dir)
-            .output()?;
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(fs::read_to_string(dir.join("ignored.txt"))?, expected[0]);
-        assert_eq!(fs::read_to_string(dir.join(".venv/test.txt"))?, expected[1]);
-        assert_eq!(fs::read_to_string(dir.join(".git/test.txt"))?, "old");
-        assert_eq!(fs::read_to_string(dir.join("excluded.txt"))?, "old");
-    }
-    Ok(())
-}
-
 test_with_both_regex_modes_and_fixed_strings!(
     test_headless_hidden_files,
     |advanced_regex, fixed_strings| async move {
@@ -860,6 +826,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some(""),
             exclude_globs: Some(""),
             include_hidden: false, // Default behavior
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -897,6 +864,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some(""),
             exclude_globs: Some(""),
             include_hidden: true, // Include hidden files
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -916,6 +884,87 @@ test_with_both_regex_modes_and_fixed_strings!(
             ".config/settings.txt" => text!(
                 "Settings file with REPLACEMENT"
             ),
+        );
+
+        Ok(())
+    }
+);
+
+test_with_both_regex_modes_and_fixed_strings!(
+    test_headless_ignored_files,
+    |advanced_regex, fixed_strings| async move {
+        // Each step replaces only the files that become searchable for the first time
+        let temp_dir = create_test_files!(
+            ".gitignore" => text!("*.log", ".venv/"),
+            ".ignore" => text!("ignored.txt"),
+            ".git/config" => text!("Git config file with PATTERN"),
+            "visible.txt" => text!("Visible file with PATTERN"),
+            "gitignored.log" => text!("Gitignored file with PATTERN"),
+            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
+            "ignored.txt" => text!("Ignored file with PATTERN"),
+            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
+        );
+
+        let replace = |include_hidden, include_ignored| {
+            let search_config = SearchConfig {
+                search_text: "PATTERN",
+                replacement_text: "REPLACEMENT",
+                fixed_strings,
+                match_case: true,
+                multiline: false,
+                match_whole_word: false,
+                advanced_regex,
+                interpret_escape_sequences: false,
+            };
+            let dir_config = DirConfig {
+                exclude_globs: Some("excluded.log"),
+                include_hidden,
+                include_ignored,
+                ..default_dir_config(temp_dir.path())
+            };
+            run_headless(search_config, dir_config)
+        };
+
+        // Ignored files are excluded, even when hidden files are included
+        assert_eq!(replace(true, false)?, "Success: 1 file updated\n");
+        assert_test_files!(
+            &temp_dir,
+            ".gitignore" => text!("*.log", ".venv/"),
+            ".ignore" => text!("ignored.txt"),
+            ".git/config" => text!("Git config file with PATTERN"),
+            "visible.txt" => text!("Visible file with REPLACEMENT"),
+            "gitignored.log" => text!("Gitignored file with PATTERN"),
+            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
+            "ignored.txt" => text!("Ignored file with PATTERN"),
+            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
+        );
+
+        // Including ignored files doesn't include hidden files
+        assert_eq!(replace(false, true)?, "Success: 2 files updated\n");
+        assert_test_files!(
+            &temp_dir,
+            ".gitignore" => text!("*.log", ".venv/"),
+            ".ignore" => text!("ignored.txt"),
+            ".git/config" => text!("Git config file with PATTERN"),
+            "visible.txt" => text!("Visible file with REPLACEMENT"),
+            "gitignored.log" => text!("Gitignored file with REPLACEMENT"),
+            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
+            "ignored.txt" => text!("Ignored file with REPLACEMENT"),
+            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
+        );
+
+        // Excluded globs and `.git` folders are still excluded when including both
+        assert_eq!(replace(true, true)?, "Success: 1 file updated\n");
+        assert_test_files!(
+            &temp_dir,
+            ".gitignore" => text!("*.log", ".venv/"),
+            ".ignore" => text!("ignored.txt"),
+            ".git/config" => text!("Git config file with PATTERN"),
+            "visible.txt" => text!("Visible file with REPLACEMENT"),
+            "gitignored.log" => text!("Gitignored file with REPLACEMENT"),
+            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
+            "ignored.txt" => text!("Ignored file with REPLACEMENT"),
+            ".venv/lib.py" => text!("Hidden and gitignored file with REPLACEMENT"),
         );
 
         Ok(())
@@ -959,6 +1008,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some(""),
             exclude_globs: Some(""),
             include_hidden: true, // Include hidden to ensure .git exclusion is separate
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -1027,6 +1077,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some(""),
             exclude_globs: Some(""),
             include_hidden: true,
+            include_ignored: false,
             include_git_folders: true,
         };
 
@@ -1119,6 +1170,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("{{"), // Invalid glob pattern
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -1194,6 +1246,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("*.txt"),
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -1255,6 +1308,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("*.txt"),
             exclude_globs: Some(""),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -1322,6 +1376,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some(""),
             exclude_globs: Some("*.txt"),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 
@@ -1471,6 +1526,7 @@ test_with_both_regex_modes_and_fixed_strings!(
             include_globs: Some("**/*.rs"),
             exclude_globs: Some("tests/**"),
             include_hidden: false,
+            include_ignored: false,
             include_git_folders: false,
         };
 

@@ -15,21 +15,11 @@ pub fn find_and_replace(
     search_config: SearchConfig<'_>,
     dir_config: DirConfig<'_>,
 ) -> anyhow::Result<String> {
-    find_and_replace_with_ignored_files(search_config, dir_config, false)
-}
-
-/// Perform a directory replacement, optionally including files excluded by ignore rules.
-pub fn find_and_replace_with_ignored_files(
-    search_config: SearchConfig<'_>,
-    dir_config: DirConfig<'_>,
-    include_ignored: bool,
-) -> anyhow::Result<String> {
     let (parsed_search_config, parsed_dir_config) = parse_config(search_config, Some(dir_config))?;
     let searcher = FileSearcher::new(
         parsed_search_config,
         parsed_dir_config.expect("Found None dir_config when search_type is Files"),
-    )
-    .include_ignored(include_ignored);
+    );
     let num_files_replaced = searcher.walk_files_and_replace(None);
 
     Ok(format!(
