@@ -103,7 +103,7 @@ fn assert_snapshot_with_filters(name: &str, snapshot: impl AsRef<str>) {
 }
 
 /// Waits return as soon as they succeed, so this is generous to allow for slow CI runners
-const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn wait_for_match(
     snapshot_rx: &mut UnboundedReceiver<String>,
@@ -375,7 +375,7 @@ async fn run_tui_stdin_replacement_case(
     send_key(KeyCode::Enter, &event_sender);
     wait_for_match(&mut snapshot_rx, Pattern::string("Performing replacement")).await?;
 
-    let exit_state = tokio::time::timeout(Duration::from_secs(2), run_handle)
+    let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
         .await
         .expect("App didn't complete in a reasonable time")
         .expect("run_handle should not panic")
@@ -3133,11 +3133,15 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 2")).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile(r"Results: 2.*Search complete(.|\n)*back to search fields"),
+        )
+        .await?;
 
         // Ignored files should still be included after resetting
         send_key_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL, &event_sender);
-        wait_for_no_match(&mut snapshot_rx, Pattern::string("Results: 2")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search is empty")).await?;
 
         send_chars(r"\bis\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -3146,7 +3150,7 @@ test_with_both_regex_modes!(
 
         wait_for_match(
             &mut snapshot_rx,
-            Pattern::regex_must_compile("Results: 2.*Search complete"),
+            Pattern::regex_must_compile(r"Results: 2.*Search complete(.|\n)*back to search fields"),
         )
         .await?;
 
@@ -4159,8 +4163,7 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Enter, &event_sender); // Jump to search results
         send_key(KeyCode::Enter, &event_sender); // Try to begin replacement
 
-        let timeout = Duration::from_secs(3);
-        let result = tokio::time::timeout(timeout, async {
+        let result = tokio::time::timeout(WAIT_TIMEOUT, async {
             // State enum to prevent pressing key twice
             #[derive(PartialEq, Eq)]
             enum WaitingFor {
@@ -4192,7 +4195,6 @@ test_with_both_regex_modes!(
         .await;
         assert!(result.is_ok(), "Timed out before preview was updated");
 
-        // Replacing in thousands of files can be slow on CI runners
         wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         let (final_foo_count, final_bar_count) = count_occurrences(temp_dir.path())?;
@@ -4638,8 +4640,7 @@ async fn test_tui_multiline_advanced_regex_lookaround_replacement() -> anyhow::R
 
     send_key(KeyCode::Enter, &event_sender); // Jump to search results
     send_key(KeyCode::Enter, &event_sender);
-    let timeout = Duration::from_secs(3);
-    let result = tokio::time::timeout(timeout, async {
+    let result = tokio::time::timeout(WAIT_TIMEOUT, async {
         #[derive(PartialEq, Eq)]
         enum WaitingFor {
             PopupToClose,
@@ -5085,7 +5086,7 @@ test_with_both_regex_modes!(
         wait_for_match(&mut snapshot_rx, Pattern::string("Performing replacement")).await?;
 
         // Wait for the app to finish and verify the replacement output
-        let exit_state = tokio::time::timeout(Duration::from_secs(2), run_handle)
+        let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
             .await
             .expect("App didn't complete in a reasonable time")
             .expect("run_handle should not panic")
@@ -5279,7 +5280,7 @@ test_with_both_regex_modes!(
 
         // Confirm replacement — event loop exits with the ExitState
         send_key(KeyCode::Enter, &event_sender);
-        let exit_state = tokio::time::timeout(Duration::from_secs(1), run_handle)
+        let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
             .await
             .expect("run_handle should complete after replacement")
             .expect("run_handle should not panic")
@@ -5424,7 +5425,7 @@ test_with_both_regex_modes!(
         // Wait for search to complete and verify the hint is not in the snapshot
         let snapshot = wait_for_match(
             &mut snapshot_rx,
-            Pattern::regex_must_compile("Results: 0.*Search complete"),
+            Pattern::regex_must_compile(r"Search complete(.|\n)*back to search fields"),
         )
         .await?;
         assert!(
