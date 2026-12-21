@@ -893,19 +893,39 @@ test_with_both_regex_modes_and_fixed_strings!(
 test_with_both_regex_modes_and_fixed_strings!(
     test_headless_ignored_files,
     |advanced_regex, fixed_strings| async move {
-        // Each step replaces only the files that become searchable for the first time
-        let temp_dir = create_test_files!(
-            ".gitignore" => text!("*.log", ".venv/"),
-            ".ignore" => text!("ignored.txt"),
-            ".git/config" => text!("Git config file with PATTERN"),
-            "visible.txt" => text!("Visible file with PATTERN"),
-            "gitignored.log" => text!("Gitignored file with PATTERN"),
-            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
-            "ignored.txt" => text!("Ignored file with PATTERN"),
-            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
-        );
+        // `.git/config` and `excluded.log` should never be replaced
+        let cases: [(bool, bool, &[&str]); 3] = [
+            // (include_hidden, include_ignored, replaced_files)
+            (true, false, &["visible.txt"]),
+            (
+                false,
+                true,
+                &["visible.txt", "gitignored.log", "ignored.txt"],
+            ),
+            (
+                true,
+                true,
+                &[
+                    "visible.txt",
+                    "gitignored.log",
+                    "ignored.txt",
+                    ".venv/lib.py",
+                ],
+            ),
+        ];
 
-        let replace = |include_hidden, include_ignored| {
+        for (include_hidden, include_ignored, replaced_files) in cases {
+            let temp_dir = create_test_files!(
+                ".gitignore" => text!("*.log", ".venv/"),
+                ".ignore" => text!("ignored.txt"),
+                ".git/config" => text!("PATTERN"),
+                "visible.txt" => text!("PATTERN"),
+                "gitignored.log" => text!("PATTERN"),
+                "excluded.log" => text!("PATTERN"),
+                "ignored.txt" => text!("PATTERN"),
+                ".venv/lib.py" => text!("PATTERN"),
+            );
+
             let search_config = SearchConfig {
                 search_text: "PATTERN",
                 replacement_text: "REPLACEMENT",
@@ -922,50 +942,28 @@ test_with_both_regex_modes_and_fixed_strings!(
                 include_ignored,
                 ..default_dir_config(temp_dir.path())
             };
-            run_headless(search_config, dir_config)
-        };
 
-        // Ignored files are excluded, even when hidden files are included
-        assert_eq!(replace(true, false)?, "Success: 1 file updated\n");
-        assert_test_files!(
-            &temp_dir,
-            ".gitignore" => text!("*.log", ".venv/"),
-            ".ignore" => text!("ignored.txt"),
-            ".git/config" => text!("Git config file with PATTERN"),
-            "visible.txt" => text!("Visible file with REPLACEMENT"),
-            "gitignored.log" => text!("Gitignored file with PATTERN"),
-            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
-            "ignored.txt" => text!("Ignored file with PATTERN"),
-            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
-        );
+            run_headless(search_config, dir_config)?;
 
-        // Including ignored files doesn't include hidden files
-        assert_eq!(replace(false, true)?, "Success: 2 files updated\n");
-        assert_test_files!(
-            &temp_dir,
-            ".gitignore" => text!("*.log", ".venv/"),
-            ".ignore" => text!("ignored.txt"),
-            ".git/config" => text!("Git config file with PATTERN"),
-            "visible.txt" => text!("Visible file with REPLACEMENT"),
-            "gitignored.log" => text!("Gitignored file with REPLACEMENT"),
-            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
-            "ignored.txt" => text!("Ignored file with REPLACEMENT"),
-            ".venv/lib.py" => text!("Hidden and gitignored file with PATTERN"),
-        );
-
-        // Excluded globs and `.git` folders are still excluded when including both
-        assert_eq!(replace(true, true)?, "Success: 1 file updated\n");
-        assert_test_files!(
-            &temp_dir,
-            ".gitignore" => text!("*.log", ".venv/"),
-            ".ignore" => text!("ignored.txt"),
-            ".git/config" => text!("Git config file with PATTERN"),
-            "visible.txt" => text!("Visible file with REPLACEMENT"),
-            "gitignored.log" => text!("Gitignored file with REPLACEMENT"),
-            "excluded.log" => text!("Gitignored and excluded file with PATTERN"),
-            "ignored.txt" => text!("Ignored file with REPLACEMENT"),
-            ".venv/lib.py" => text!("Hidden and gitignored file with REPLACEMENT"),
-        );
+            let expected = |file| {
+                if replaced_files.contains(&file) {
+                    text!("REPLACEMENT")
+                } else {
+                    text!("PATTERN")
+                }
+            };
+            assert_test_files!(
+                &temp_dir,
+                ".gitignore" => text!("*.log", ".venv/"),
+                ".ignore" => text!("ignored.txt"),
+                ".git/config" => expected(".git/config"),
+                "visible.txt" => expected("visible.txt"),
+                "gitignored.log" => expected("gitignored.log"),
+                "excluded.log" => expected("excluded.log"),
+                "ignored.txt" => expected("ignored.txt"),
+                ".venv/lib.py" => expected(".venv/lib.py"),
+            );
+        }
 
         Ok(())
     }

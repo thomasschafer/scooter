@@ -3281,8 +3281,12 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1"), 100).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 1.*Search complete"),
+            1000,
+        )
+        .await?;
 
         send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
         wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: ON"), 100).await?;
