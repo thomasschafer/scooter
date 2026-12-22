@@ -1,6 +1,5 @@
 ---
 source: scooter-core/tests/app.rs
-assertion_line: 357
 expression: app.keymaps_all()
 ---
 [
@@ -67,6 +66,10 @@ expression: app.keymaps_all()
     (
         "<C-t>",
         "toggle hidden files",
+    ),
+    (
+        "<A-i>",
+        "toggle ignored files",
     ),
     (
         "<A-m>",

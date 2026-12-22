@@ -147,6 +147,8 @@ pub struct KeysSearch {
     pub toggle_preview_wrapping: Keys,
     /// Toggle inclusion of hidden files and directories, such as those whose name starts with a dot (.)
     pub toggle_hidden_files: Keys,
+    /// Toggle inclusion of files and directories excluded by ignore files, such as `.gitignore` and `.ignore`
+    pub toggle_ignored_files: Keys,
     /// Toggle multiline search mode, which allows patterns to match across line boundaries
     pub toggle_multiline: Keys,
     /// Toggle interpretation of escape sequences in replacement text (\n becomes newline, \t becomes tab, \\ becomes backslash)
@@ -167,6 +169,7 @@ impl Default for KeysSearch {
                 KeyModifiers::CONTROL
             )],
             toggle_hidden_files: keys![KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)],
+            toggle_ignored_files: keys![KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT)],
             toggle_multiline: keys![KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT)],
             toggle_interpret_escape_sequences: keys![KeyEvent::new(
                 KeyCode::Char('e'),

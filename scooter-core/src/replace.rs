@@ -1448,6 +1448,7 @@ mod tests {
                 overrides: Override::empty(),
                 root_dir: PathBuf::from("."),
                 include_hidden: false,
+                include_ignored: false,
             };
             FileSearcher::new(search_config, dir_config)
         }

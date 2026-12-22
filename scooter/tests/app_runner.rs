@@ -102,23 +102,29 @@ fn assert_snapshot_with_filters(name: &str, snapshot: impl AsRef<str>) {
     });
 }
 
-const UI_WAIT_TIMEOUT_MS: u64 = 2_000;
+/// Waits return as soon as they succeed, so this is generous to allow for slow CI runners
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn wait_for_match(
     snapshot_rx: &mut UnboundedReceiver<String>,
     pattern: Pattern,
-    timeout_ms: u64,
 ) -> anyhow::Result<String> {
-    wait_for_match_impl(snapshot_rx, pattern, true, timeout_ms).await
+    wait_for_match_impl(snapshot_rx, pattern, true).await
+}
+
+/// Waits for a snapshot which doesn't match `pattern`
+async fn wait_for_no_match(
+    snapshot_rx: &mut UnboundedReceiver<String>,
+    pattern: Pattern,
+) -> anyhow::Result<String> {
+    wait_for_match_impl(snapshot_rx, pattern, false).await
 }
 
 async fn wait_for_match_impl(
     snapshot_rx: &mut UnboundedReceiver<String>,
     pattern: Pattern,
     should_match: bool,
-    timeout_ms: u64,
 ) -> anyhow::Result<String> {
-    let timeout = Duration::from_millis(timeout_ms);
     let start = Instant::now();
     let mut last_snapshot = None;
 
@@ -135,7 +141,7 @@ async fn wait_for_match_impl(
             )
         };
 
-    while start.elapsed() <= timeout {
+    while start.elapsed() <= WAIT_TIMEOUT {
         tokio::select! {
             snapshot = snapshot_rx.recv() => {
                 match snapshot {
@@ -144,41 +150,13 @@ async fn wait_for_match_impl(
                     None => return err_with_snapshot("Channel closed while waiting for pattern", last_snapshot),
                 }
             }
-            () = sleep(timeout.saturating_sub(start.elapsed())) => {
+            () = sleep(WAIT_TIMEOUT.saturating_sub(start.elapsed())) => {
                 break;
             }
         }
     }
 
     err_with_snapshot("Timeout waiting for pattern", last_snapshot)
-}
-
-async fn get_snapshot_after_wait(
-    snapshot_rx: &mut UnboundedReceiver<String>,
-    timeout_ms: u64,
-) -> anyhow::Result<String> {
-    let timeout = Duration::from_millis(timeout_ms);
-    let start = Instant::now();
-    let mut last_snapshot = None;
-
-    while start.elapsed() <= timeout {
-        tokio::select! {
-            snapshot = snapshot_rx.recv() => {
-                match snapshot {
-                    Some(s) => { last_snapshot = Some(s); },
-                    None => break, // Channel closed, return latest snapshot
-                }
-            }
-            () = sleep(timeout.saturating_sub(start.elapsed())) => {
-                // Wait for more snapshots
-            }
-        }
-    }
-
-    match last_snapshot {
-        Some(s) => Ok(s),
-        None => bail!("No snapshots received within wait period"),
-    }
 }
 
 type TestRunner = (
@@ -268,7 +246,7 @@ async fn shutdown(
         KeyModifiers::CONTROL,
     )))?;
 
-    let timeout_res = tokio::time::timeout(Duration::from_secs(1), async {
+    let timeout_res = tokio::time::timeout(WAIT_TIMEOUT, async {
         run_handle.await.unwrap();
     })
     .await;
@@ -338,11 +316,11 @@ async fn run_tui_file_replacement_case(
     };
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         temp_dir,
@@ -391,18 +369,13 @@ async fn run_tui_stdin_replacement_case(
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_config_and_width(config, 80)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("Performing replacement"),
-        1000,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Performing replacement")).await?;
 
-    let exit_state = tokio::time::timeout(Duration::from_secs(2), run_handle)
+    let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
         .await
         .expect("App didn't complete in a reasonable time")
         .expect("run_handle should not panic")
@@ -424,14 +397,14 @@ async fn run_tui_stdin_replacement_case(
 async fn test_search_current_dir() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner(None, false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("search", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     shutdown(event_sender, run_handle).await
 }
@@ -481,29 +454,19 @@ async fn test_typing_after_complete_never_shows_search_complete_for_stale_text()
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     // Debounce will run the search automatically; we stay on the search
     // fields screen so typing more edits the query.
     send_chars("foo", &event_sender);
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("Search complete"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     // The moment we type another char, the old "Search complete" status is
     // stale. Wait for the new char to appear on screen, then check that
     // frame: the banner must already read "Still searching…", not the
     // stale "Search complete".
     send_key(KeyCode::Char('q'), &event_sender);
-    let snapshot_after_edit = wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("fooq"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    let snapshot_after_edit = wait_for_match(&mut snapshot_rx, Pattern::string("fooq")).await?;
     assert!(
         snapshot_after_edit.contains("Still searching"),
         "Expected '[Still searching...]' banner on first frame after edit, got:\n{snapshot_after_edit}"
@@ -532,15 +495,10 @@ async fn test_clearing_search_shows_empty_without_flashing_searching() -> anyhow
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("o", &event_sender);
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("Search complete"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     // One backspace takes the query straight to empty.
     send_key(KeyCode::Backspace, &event_sender);
@@ -549,13 +507,10 @@ async fn test_clearing_search_shows_empty_without_flashing_searching() -> anyhow
     // appear, because empty-search short-circuits scheduling entirely. The
     // final snapshot of the window must show the steady "Search is empty"
     // state.
-    let last_snapshot = assert_pattern_not_shown(
-        &mut snapshot_rx,
-        Pattern::string("Still searching"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?
-    .unwrap_or_default();
+    let last_snapshot =
+        assert_pattern_not_shown(&mut snapshot_rx, Pattern::string("Still searching"), 2_000)
+            .await?
+            .unwrap_or_default();
     assert!(
         last_snapshot.contains("Search is empty"),
         "Expected final snapshot to show '[Search is empty]', got:\n{last_snapshot}"
@@ -576,23 +531,13 @@ async fn test_invalid_edit_after_complete_shows_invalid_banner() -> anyhow::Resu
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("foo", &event_sender);
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("Search complete"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Char('('), &event_sender);
-    let snapshot_after_invalid = wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("foo("),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    let snapshot_after_invalid = wait_for_match(&mut snapshot_rx, Pattern::string("foo(")).await?;
     assert!(
         snapshot_after_invalid.contains("Invalid search"),
         "Expected '[Invalid search]' banner after invalid edit, got:\n{snapshot_after_invalid}"
@@ -610,14 +555,13 @@ async fn test_invalid_edit_after_complete_shows_invalid_banner() -> anyhow::Resu
 async fn test_error_when_search_text_is_empty() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner(None, false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
 
     let snapshot = wait_for_match(
         &mut snapshot_rx,
         Pattern::string("Search field must not be empty"),
-        1000,
     )
     .await?;
     assert_snapshot!("search_text_empty_error", snapshot);
@@ -648,16 +592,16 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner(Some(temp_dir.path()), advanced_regex)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("before", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("after", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Nothing should have changed yet
         assert_test_files!(
@@ -680,7 +624,7 @@ test_with_both_regex_modes!(
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify that "before" has been replaced with "after"
         assert_test_files!(
@@ -717,16 +661,16 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner(Some(temp_dir.path()), advanced_regex)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("before", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("after", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Nothing should have changed yet
         assert_test_files!(
@@ -738,7 +682,7 @@ test_with_both_regex_modes!(
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify that nothing has changed
         assert_test_files!(
@@ -760,7 +704,7 @@ test_with_both_regex_modes_and_fixed_strings!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner(Some(temp_dir.path()), advanced_regex)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("before", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -771,15 +715,15 @@ test_with_both_regex_modes_and_fixed_strings!(
         }
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         assert_test_files!(&temp_dir);
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(&temp_dir);
 
@@ -808,7 +752,7 @@ test_with_both_regex_modes_and_fixed_strings!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner(Some(temp_dir.path()), advanced_regex)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("some", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -822,9 +766,9 @@ test_with_both_regex_modes_and_fixed_strings!(
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Nothing should have changed yet
         assert_test_files!(
@@ -845,7 +789,7 @@ test_with_both_regex_modes_and_fixed_strings!(
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify that "before" has been replaced with "after"
         assert_test_files!(
@@ -883,15 +827,15 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner(Some(temp_dir.path()), advanced_regex)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\((\d{3,4})\)\s(\d{4})-(\d{4})", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("+44 $2 $1-$3", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Nothing should have changed yet
         assert_test_files!(
@@ -906,7 +850,7 @@ test_with_both_regex_modes!(
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify only matching phone numbers are reformatted
         assert_test_files!(
@@ -948,7 +892,7 @@ async fn test_search_and_replace_advanced_regex_negative_lookahead() -> anyhow::
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     // Match 'let' declarations that aren't mutable
     // Use negative lookbehind for function parameters and negative lookahead for mut
@@ -957,8 +901,8 @@ async fn test_search_and_replace_advanced_regex_negative_lookahead() -> anyhow::
     send_chars("let /* immutable */ $1", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     // Nothing should have changed yet
     assert_test_files!(
@@ -983,7 +927,7 @@ async fn test_search_and_replace_advanced_regex_negative_lookahead() -> anyhow::
 
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     // Verify only non-mutable declarations are modified
     assert_test_files!(
@@ -1034,15 +978,15 @@ async fn test_multi_select_mode() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     // Highlight 3rd to 6th search result with multi-select, and 8th with single selection
     send_key(KeyCode::Char('a'), &event_sender); // Toggle all off
@@ -1059,7 +1003,7 @@ async fn test_multi_select_mode() -> anyhow::Result<()> {
     send_key(KeyCode::Char(' '), &event_sender); // Toggle single selected
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1109,15 +1053,15 @@ async fn test_results_calculation_mixed() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Char('j'), &event_sender);
     send_key(KeyCode::Char(' '), &event_sender);
@@ -1125,7 +1069,7 @@ async fn test_results_calculation_mixed() -> anyhow::Result<()> {
     send_key(KeyCode::Char(' '), &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 6, 2, 0), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 6, 2, 0)).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1175,19 +1119,19 @@ async fn test_results_calculation_all_success() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 8, 0, 0), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 8, 0, 0)).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1237,20 +1181,20 @@ async fn test_results_calculation_all_ignored() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Char('a'), &event_sender); // Toggle all off
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 0, 8, 0), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 0, 8, 0)).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1302,15 +1246,15 @@ async fn test_results_calculation_with_files_changed_errors() -> anyhow::Result<
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     overwrite_files!(
         &temp_dir.path(),
@@ -1328,12 +1272,7 @@ async fn test_results_calculation_with_files_changed_errors() -> anyhow::Result<
     send_key(KeyCode::Char(' '), &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::final_screen(false, 3, 2, 3),
-        1000,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::final_screen(false, 3, 2, 3)).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1382,7 +1321,7 @@ async fn run_preview_after_file_change_case(
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_custom_config(app_config, user_config)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("foo", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
@@ -1390,20 +1329,14 @@ async fn run_preview_after_file_change_case(
     send_key(KeyCode::Enter, &event_sender);
     wait_for_match(
         &mut snapshot_rx,
-        Pattern::string("+ bar"),
-        UI_WAIT_TIMEOUT_MS,
+        Pattern::regex_must_compile(r"Search complete(.|\n)*\+ bar"),
     )
     .await?;
 
     match file_change {
         FileChange::ReplacedByScooter => {
             send_key(KeyCode::Enter, &event_sender);
-            wait_for_match(
-                &mut snapshot_rx,
-                Pattern::final_screen(true, 1, 0, 0),
-                UI_WAIT_TIMEOUT_MS,
-            )
-            .await?;
+            wait_for_match(&mut snapshot_rx, Pattern::final_screen(true, 1, 0, 0)).await?;
             assert_test_files!(
                 &temp_dir,
                 "file1.txt" => text!(
@@ -1426,17 +1359,12 @@ async fn run_preview_after_file_change_case(
     }
 
     send_key_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL, &event_sender);
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
     send_chars("bar", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("baz", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
-    let snapshot = wait_for_match(
-        &mut snapshot_rx,
-        Pattern::string("+ baz"),
-        UI_WAIT_TIMEOUT_MS,
-    )
-    .await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("+ baz")).await?;
     assert!(
         !snapshot.contains("Error generating preview"),
         "Preview should reflect the current file contents:\n{snapshot}"
@@ -1505,7 +1433,7 @@ async fn test_results_calculation_with_files_deleted_errors() -> anyhow::Result<
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_width(Some(temp_dir.path()), true, 40)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
@@ -1516,19 +1444,14 @@ async fn test_results_calculation_with_files_deleted_errors() -> anyhow::Result<
     }
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     delete_files!(&temp_dir.path(), "src/lib.rs", "src/foo.rs");
 
     send_key(KeyCode::Enter, &event_sender);
 
-    let snapshot = wait_for_match(
-        &mut snapshot_rx,
-        Pattern::final_screen(false, 1, 0, 8),
-        1000,
-    )
-    .await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::final_screen(false, 1, 0, 8)).await?;
     // Verify that errors are shown
     for path in [
         r"src(/|\\)foo.rs:3",
@@ -1593,15 +1516,15 @@ async fn test_results_calculation_with_directory_deleted_errors() -> anyhow::Res
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), true)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("let", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("changed", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     delete_files!(&temp_dir.path(), "src/");
 
@@ -1612,12 +1535,7 @@ async fn test_results_calculation_with_directory_deleted_errors() -> anyhow::Res
     send_key(KeyCode::Char(' '), &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(
-        &mut snapshot_rx,
-        Pattern::final_screen(false, 0, 2, 7),
-        1000,
-    )
-    .await?;
+    wait_for_match(&mut snapshot_rx, Pattern::final_screen(false, 0, 2, 7)).await?;
 
     assert_test_files!(&temp_dir);
 
@@ -1629,16 +1547,16 @@ async fn test_results_calculation_with_directory_deleted_errors() -> anyhow::Res
 async fn test_help_screen_keymaps() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner(None, false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_key_with_modifiers(KeyCode::Char('h'), KeyModifiers::CONTROL, &event_sender);
 
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 100).await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("─Help─")).await?;
     assert_snapshot!("search_fields_help_screen_open", snapshot);
 
     send_key(KeyCode::Esc, &event_sender);
 
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 100).await?;
+    let snapshot = wait_for_no_match(&mut snapshot_rx, Pattern::string("─Help─")).await?;
     assert_snapshot!("search_fields_help_screen_closed", snapshot);
 
     shutdown(event_sender, run_handle).await
@@ -1649,7 +1567,7 @@ async fn test_help_screen_keymaps() -> anyhow::Result<()> {
 async fn test_validation_errors() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner(None, false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     // Invalid regex in search
     send_key(KeyCode::Char('('), &event_sender);
@@ -1660,17 +1578,17 @@ async fn test_validation_errors() -> anyhow::Result<()> {
     // Invalid glob in files to include
     send_chars("*, {", &event_sender);
 
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 100).await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("│*, {")).await?;
     assert_snapshot!("search_fields_validation_errors_before_enter", snapshot);
 
     send_key(KeyCode::Enter, &event_sender);
 
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 100).await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("─Errors─")).await?;
     assert_snapshot!("search_fields_validation_errors_shown", snapshot);
 
     send_key(KeyCode::Esc, &event_sender);
 
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 100).await?;
+    let snapshot = wait_for_no_match(&mut snapshot_rx, Pattern::string("─Errors─")).await?;
     assert_snapshot!("search_fields_validation_errors_closed", snapshot);
 
     shutdown(event_sender, run_handle).await
@@ -1718,7 +1636,7 @@ async fn test_prepopulated_fields() -> anyhow::Result<()> {
         build_test_runner_with_config_and_width(config, 48)?;
 
     // Search should happen automatically as the search field was prepopulated
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     // Pre-populated fields should be skipped when tabbing
     send_key(KeyCode::Tab, &event_sender);
@@ -1728,12 +1646,12 @@ async fn test_prepopulated_fields() -> anyhow::Result<()> {
 
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1776,15 +1694,15 @@ async fn test_replacement_progress_display() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner(Some(temp_dir.path()), false)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("test", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("TEST", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
 
@@ -1792,12 +1710,10 @@ async fn test_replacement_progress_display() -> anyhow::Result<()> {
         &mut snapshot_rx,
         Pattern::regex_must_compile(
             r"Performing replacement\.\.\.\s*\n\s*Completed: \d+/8 \(\d+\.\d{2}%\)\s*\n\s*Time: \d+\.\d{3}s",
-        ),
-        1000,
-    )
+        ))
     .await?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         &temp_dir,
@@ -1853,15 +1769,14 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 500).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert!(Regex::new(r"file1\.txt").unwrap().is_match(&snapshot),);
         assert!(Regex::new(r"file2\.txt").unwrap().is_match(&snapshot),);
 
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -1912,16 +1827,16 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("is", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACEMENT", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
         // Replacement should happen without confirmation
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -1979,18 +1894,18 @@ test_with_both_regex_modes!(
             ..AppConfig::default()
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("t[esES]+t", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("123,", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -2050,7 +1965,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(".*", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2059,11 +1974,11 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Char(' '), &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -2123,7 +2038,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("test", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2133,11 +2048,11 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Char(' '), &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -2201,7 +2116,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("test", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2215,11 +2130,11 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Char(' '), &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             &temp_dir,
@@ -2279,18 +2194,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\b\w+ing\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("VERB", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2346,7 +2261,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("nonexistent-string", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2356,11 +2271,11 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Char(' '), &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2415,14 +2330,14 @@ test_with_both_regex_modes!(
             ..AppConfig::default()
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("[invalid regex", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("replacement", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Errors"), 500).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Errors")).await?;
         assert_snapshot!(
             format!(
                 "error_with{suffix}_advanced_regex",
@@ -2486,18 +2401,18 @@ async fn test_advanced_regex_negative_lookahead() -> anyhow::Result<()> {
     };
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("(test)(?!ing)", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("BAR", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         temp_dir,
@@ -2564,7 +2479,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("testing", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2576,11 +2491,11 @@ test_with_both_regex_modes!(
         send_chars("dir2/*, dir3/**, */subdir3/*", &event_sender); // "Files to include" field
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2658,7 +2573,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("testing", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2671,11 +2586,11 @@ test_with_both_regex_modes!(
         send_chars("dir1", &event_sender); // "Files to exclude" field
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2756,7 +2671,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("testing", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2770,11 +2685,11 @@ test_with_both_regex_modes!(
         send_chars("**/file2.rs", &event_sender); // "Files to exclude" field
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2869,7 +2784,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("testing", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
@@ -2883,11 +2798,11 @@ test_with_both_regex_modes!(
         send_chars("**/file2.rs", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -2959,18 +2874,18 @@ test_with_both_regex_modes!(test_ignores_gif_file, |advanced_regex: bool| async 
     };
     let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars("is", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Enter, &event_sender);
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         temp_dir,
@@ -3013,18 +2928,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\bis\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -3069,18 +2984,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\bis\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -3124,7 +3039,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for "is" - should only find 1 result (hidden files excluded by default)
         send_chars(r"\bis\b", &event_sender);
@@ -3132,33 +3047,40 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1"), 100).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 1.*Search complete"),
+        )
+        .await?;
 
         // Toggle hidden files on
         send_key_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL, &event_sender);
 
         // Wait for toast and re-search to complete - should now have 3 results
-        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: ON"), 100).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 3"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: ON")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 3")).await?;
 
         // Toggle hidden files off again
         send_key_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL, &event_sender);
 
         // Should go back to 1 result
-        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: OFF"), 100).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: OFF")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1")).await?;
 
         // Toggle hidden files back on for the replacement
         send_key_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL, &event_sender);
 
         // Should have 3 results again
-        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: ON"), 100).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 3"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Hidden files: ON")).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 3.*Search complete"),
+        )
+        .await?;
 
         // Perform the replacement
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify all files were replaced (including hidden ones)
         assert_test_files!(
@@ -3171,6 +3093,154 @@ test_with_both_regex_modes!(
             ),
             ".file3.txt" => text!(
                 "This REPLACED a hidden text file",
+            )
+        );
+
+        shutdown(event_sender, run_handle).await
+    }
+);
+
+test_with_both_regex_modes!(
+    test_includes_ignored_files_with_flag,
+    |advanced_regex: bool| async move {
+        let temp_dir = create_test_files!(
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This is a text file",
+            ),
+            "ignored.txt" => text!(
+                "This is an ignored file",
+            )
+        );
+
+        let config = AppConfig {
+            directory: temp_dir.path().to_path_buf(),
+            app_run_config: AppRunConfig {
+                include_ignored: true,
+                advanced_regex,
+                ..AppRunConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile(r"Results: 2.*Search complete(.|\n)*back to search fields"),
+        )
+        .await?;
+
+        // Ignored files should still be included after resetting
+        send_key_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search is empty")).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile(r"Results: 2.*Search complete(.|\n)*back to search fields"),
+        )
+        .await?;
+
+        send_key(KeyCode::Enter, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
+
+        assert_test_files!(
+            temp_dir,
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This REPLACED a text file",
+            ),
+            "ignored.txt" => text!(
+                "This REPLACED an ignored file",
+            )
+        );
+
+        shutdown(event_sender, run_handle).await
+    }
+);
+
+test_with_both_regex_modes!(
+    test_toggle_ignored_files_keybinding,
+    |advanced_regex: bool| async move {
+        let temp_dir = create_test_files!(
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This is a text file",
+            ),
+            "ignored.txt" => text!(
+                "This is an ignored file",
+            )
+        );
+
+        let config = AppConfig {
+            directory: temp_dir.path().to_path_buf(),
+            app_run_config: AppRunConfig {
+                advanced_regex,
+                ..AppRunConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
+
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
+
+        send_chars(r"\bis\b", &event_sender);
+        send_key(KeyCode::Tab, &event_sender);
+        send_chars("REPLACED", &event_sender);
+        send_key(KeyCode::Enter, &event_sender);
+
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 1.*Search complete"),
+        )
+        .await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: ON")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 2")).await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: OFF")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Results: 1")).await?;
+
+        send_key_with_modifiers(KeyCode::Char('i'), KeyModifiers::ALT, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Ignored files: ON")).await?;
+        wait_for_match(
+            &mut snapshot_rx,
+            Pattern::regex_must_compile("Results: 2.*Search complete"),
+        )
+        .await?;
+
+        send_key(KeyCode::Enter, &event_sender);
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
+
+        assert_test_files!(
+            temp_dir,
+            ".ignore" => text!(
+                "ignored.txt",
+            ),
+            "file1.txt" => text!(
+                "This REPLACED a text file",
+            ),
+            "ignored.txt" => text!(
+                "This REPLACED an ignored file",
             )
         );
 
@@ -3202,7 +3272,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for pattern that spans lines - multiline is off by default, so no results
         send_chars(r"first.*\nsecond", &event_sender);
@@ -3213,7 +3283,6 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 0.*Search complete"),
-            1000,
         )
         .await?;
 
@@ -3221,11 +3290,10 @@ test_with_both_regex_modes!(
         send_key_with_modifiers(KeyCode::Char('m'), KeyModifiers::ALT, &event_sender);
 
         // Wait for toast and re-search to complete - should now have 1 result
-        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON")).await?;
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 1.*Search complete"),
-            1000,
         )
         .await?;
 
@@ -3233,11 +3301,10 @@ test_with_both_regex_modes!(
         send_key_with_modifiers(KeyCode::Char('m'), KeyModifiers::ALT, &event_sender);
 
         // Should go back to 0 results - verify toast and search completion
-        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: OFF"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: OFF")).await?;
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 0.*Search complete"),
-            1000,
         )
         .await?;
 
@@ -3245,17 +3312,16 @@ test_with_both_regex_modes!(
         send_key_with_modifiers(KeyCode::Char('m'), KeyModifiers::ALT, &event_sender);
 
         // Should have 1 result again
-        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON")).await?;
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 1.*Search complete"),
-            1000,
         )
         .await?;
 
         // Perform the replacement
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify file was replaced
         // Pattern "first.*\nsecond" matches "first line\nsecond", leaving " line" after REPLACED
@@ -3306,7 +3372,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_custom_config(config, user_config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for "one" and replace with "1\n2" - escape sequences off by default
         send_chars("one", &event_sender);
@@ -3317,13 +3383,12 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 1.*Search complete"),
-            1000,
         )
         .await?;
 
         // Perform replacement with escape sequences OFF - should get literal \n
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify file has literal \n (4 characters: 1, \, n, 2)
         assert_test_files!(
@@ -3336,16 +3401,11 @@ test_with_both_regex_modes!(
 
         // Reset and try again with escape sequences ON
         send_key_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Toggle escape sequences ON
         send_key_with_modifiers(KeyCode::Char('e'), KeyModifiers::ALT, &event_sender);
-        wait_for_match(
-            &mut snapshot_rx,
-            Pattern::string("Escape sequences: ON"),
-            100,
-        )
-        .await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Escape sequences: ON")).await?;
 
         // Search and replace - now \n should become actual newline
         send_chars(r"1\\n2", &event_sender); // Search for the literal \n we just inserted
@@ -3356,12 +3416,11 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 1.*Search complete"),
-            1000,
         )
         .await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify file now has actual newline
         assert_test_files!(
@@ -3398,7 +3457,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "there\nfriend"
         send_chars("world", &event_sender);
@@ -3409,12 +3468,11 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 1.*Search complete"),
-            1000,
         )
         .await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         // Verify \n was interpreted as newline
         assert_test_files!(
@@ -3595,7 +3653,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (literal, not interpreted)
         send_chars("world", &event_sender);
@@ -3603,9 +3661,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("preview_escape_off_multiline_off", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -3635,7 +3692,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (interpreted as newline)
         send_chars("world", &event_sender);
@@ -3643,9 +3700,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("preview_escape_on_multiline_off", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -3675,7 +3731,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (literal, not interpreted)
         send_chars("world", &event_sender);
@@ -3683,9 +3739,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("preview_escape_off_multiline_on", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -3715,7 +3770,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (interpreted as newline)
         send_chars("world", &event_sender);
@@ -3723,9 +3778,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("preview_escape_on_multiline_on", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -3765,18 +3819,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\bis\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -3835,18 +3889,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"\bis\b", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -3909,18 +3963,18 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("sample", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         let text_files = vec![
             "textfiles/code.rs",
@@ -4067,14 +4121,14 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 48)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("qux", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("bux", &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::BackTab, &event_sender);
         for _ in 0..3 {
@@ -4087,14 +4141,14 @@ test_with_both_regex_modes!(
         }
         send_chars("baz", &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
         // Don't wait for "Search complete", start searching again immediately
 
         send_key(KeyCode::Backspace, &event_sender);
         send_chars("r", &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         let (mid_foo_count, mid_bar_count) = count_occurrences(temp_dir.path())?;
         assert_eq!(
@@ -4109,8 +4163,7 @@ test_with_both_regex_modes!(
         send_key(KeyCode::Enter, &event_sender); // Jump to search results
         send_key(KeyCode::Enter, &event_sender); // Try to begin replacement
 
-        let timeout = Duration::from_secs(3);
-        let result = tokio::time::timeout(timeout, async {
+        let result = tokio::time::timeout(WAIT_TIMEOUT, async {
             // State enum to prevent pressing key twice
             #[derive(PartialEq, Eq)]
             enum WaitingFor {
@@ -4142,8 +4195,7 @@ test_with_both_regex_modes!(
         .await;
         assert!(result.is_ok(), "Timed out before preview was updated");
 
-        // Replacing in thousands of files can be slow on CI runners
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 10000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         let (final_foo_count, final_bar_count) = count_occurrences(temp_dir.path())?;
         assert_eq!(
@@ -4196,33 +4248,30 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"users", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("text_wrapping_disabled__result_1", snapshot);
 
         send_key_with_modifiers(KeyCode::Char('l'), KeyModifiers::CONTROL, &event_sender);
         let snapshot = wait_for_match(
             &mut snapshot_rx,
             Pattern::string("it all shows up on the screen."),
-            1000,
         )
         .await?;
         assert_snapshot_with_filters("text_wrapping_enabled__result_1", snapshot);
         send_key(KeyCode::Down, &event_sender);
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("9 users 10"), 1000).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("9 users 10")).await?;
         assert_snapshot_with_filters("text_wrapping_enabled__result_2", snapshot);
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4274,11 +4323,11 @@ async fn test_custom_help_menu_keybinding() -> anyhow::Result<()> {
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_custom_config(AppConfig::default(), config)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     // F1 should open help
     send_key(KeyCode::F(1), &event_sender);
-    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Help"), 100).await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Help")).await?;
     assert_snapshot!(snapshot);
 
     shutdown(event_sender, run_handle).await
@@ -4340,13 +4389,13 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_custom_config(app_config, config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("foo", &event_sender);
         send_key_with_modifiers(KeyCode::Char('j'), KeyModifiers::CONTROL, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Toggle all off
         send_key(KeyCode::Char('x'), &event_sender);
@@ -4360,7 +4409,7 @@ test_with_both_regex_modes!(
 
         // Perform replacement - should not replace the deselected line
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4403,7 +4452,7 @@ test_with_both_regex_modes!(test_multiline_search_preview, |advanced_regex| asyn
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_config_and_width(app_config, 50)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     // Search for multiline pattern "foo bar\nbaz"
     send_chars(r"foo bar\nbaz", &event_sender);
@@ -4411,19 +4460,22 @@ test_with_both_regex_modes!(test_multiline_search_preview, |advanced_regex| asyn
     send_chars("REPLACED", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    let snapshot =
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
     assert_snapshot_with_filters("multiline_search_preview_result_1", snapshot);
 
     // Navigate down to second result
     send_key(KeyCode::Down, &event_sender);
-    let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 200).await?;
+    let snapshot = wait_for_match(
+        &mut snapshot_rx,
+        Pattern::regex_must_compile(r"line 4 *\n *- foo bar"),
+    )
+    .await?;
     assert_snapshot_with_filters("multiline_search_preview_result_2", snapshot);
 
     // Perform the replacement
     send_key(KeyCode::Enter, &event_sender);
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         temp_dir,
@@ -4462,25 +4514,23 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config(app_config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
         send_chars("mini", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("été", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert!(snapshot.contains("café crème été"), "{snapshot}");
 
         // The preview of the line in Windows-1252 must be decoded consistently with the search
         send_key(KeyCode::Down, &event_sender);
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("déjà vu été"), 1000).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("déjà vu été")).await?;
         assert!(snapshot.contains("déjà vu mini"), "{snapshot}");
         assert!(!snapshot.contains("File has changed"), "{snapshot}");
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4519,7 +4569,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for single-line pattern in multiline mode
         send_chars("foo", &event_sender);
@@ -4527,14 +4577,13 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("multiline_single_line_match_preview", snapshot);
 
         // Perform the replacement
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4573,15 +4622,15 @@ async fn test_tui_multiline_advanced_regex_lookaround_replacement() -> anyhow::R
     let (run_handle, event_sender, mut snapshot_rx) =
         build_test_runner_with_config_and_width(app_config, 50)?;
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
     send_chars(r"(?<=start\n)middle(?=\nend)", &event_sender);
     send_key(KeyCode::Tab, &event_sender);
     send_chars("REPLACED", &event_sender);
     send_key(KeyCode::Enter, &event_sender);
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
     send_key(KeyCode::Esc, &event_sender); // Back to fields to edit replacement
     for _ in 0..8 {
@@ -4591,8 +4640,7 @@ async fn test_tui_multiline_advanced_regex_lookaround_replacement() -> anyhow::R
 
     send_key(KeyCode::Enter, &event_sender); // Jump to search results
     send_key(KeyCode::Enter, &event_sender);
-    let timeout = Duration::from_secs(3);
-    let result = tokio::time::timeout(timeout, async {
+    let result = tokio::time::timeout(WAIT_TIMEOUT, async {
         #[derive(PartialEq, Eq)]
         enum WaitingFor {
             PopupToClose,
@@ -4623,7 +4671,7 @@ async fn test_tui_multiline_advanced_regex_lookaround_replacement() -> anyhow::R
     .await;
     assert!(result.is_ok(), "Timed out before preview was updated");
 
-    wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+    wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
     assert_test_files!(
         temp_dir,
@@ -4663,7 +4711,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for pattern spanning 3 lines
         send_chars(r"start match\nmiddle line\nend match", &event_sender);
@@ -4671,14 +4719,13 @@ test_with_both_regex_modes!(
         send_chars("SINGLE LINE", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("multiline_three_line_match_preview", snapshot);
 
         // Perform the replacement
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4716,17 +4763,17 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"(b$)|(b)", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("[$1|$2]", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4763,7 +4810,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for pattern at file start
         send_chars(r"first line\nsecond", &event_sender);
@@ -4771,11 +4818,11 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4814,7 +4861,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for pattern at file end
         send_chars(r"second line\nthird line", &event_sender);
@@ -4822,11 +4869,11 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4867,7 +4914,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for pattern spanning empty line
         send_chars(r"start\n\nend", &event_sender);
@@ -4875,11 +4922,11 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4920,7 +4967,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace multiline pattern with shorter text (keeps "here" suffix)
         send_chars(r"line 1 here\nline 2", &event_sender);
@@ -4928,11 +4975,11 @@ test_with_both_regex_modes!(
         send_chars("MERGED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -4974,7 +5021,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace 3 full lines with single word
         send_chars(r"start\nmiddle\nend", &event_sender);
@@ -4982,11 +5029,11 @@ test_with_both_regex_modes!(
         send_chars("CONDENSED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
 
         assert_test_files!(
             temp_dir,
@@ -5022,7 +5069,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 80)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search for multiline pattern that spans 2 lines
         send_chars(r"foo.*\n.*z", &event_sender);
@@ -5030,21 +5077,16 @@ test_with_both_regex_modes!(
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
 
         // Perform the replacement - for stdin mode, the app exits after replacement
         // without showing "Success!" screen, so we just wait for the app to complete
         send_key(KeyCode::Enter, &event_sender);
-        wait_for_match(
-            &mut snapshot_rx,
-            Pattern::string("Performing replacement"),
-            1000,
-        )
-        .await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Performing replacement")).await?;
 
         // Wait for the app to finish and verify the replacement output
-        let exit_state = tokio::time::timeout(Duration::from_secs(2), run_handle)
+        let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
             .await
             .expect("App didn't complete in a reasonable time")
             .expect("run_handle should not panic")
@@ -5083,7 +5125,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (literal, not interpreted)
         send_chars("world", &event_sender);
@@ -5091,9 +5133,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("stdin_preview_escape_off_multiline_off", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -5119,7 +5160,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (interpreted as newline)
         send_chars("world", &event_sender);
@@ -5127,9 +5168,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("stdin_preview_escape_on_multiline_off", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -5155,7 +5195,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (literal, not interpreted)
         send_chars("world", &event_sender);
@@ -5163,9 +5203,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("stdin_preview_escape_off_multiline_on", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -5191,7 +5230,7 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Replace "world" with "foo\nbar" (interpreted as newline)
         send_chars("world", &event_sender);
@@ -5199,9 +5238,8 @@ test_with_both_regex_modes!(
         send_chars(r"foo\nbar", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert_snapshot_with_filters("stdin_preview_escape_on_multiline_on", snapshot);
 
         shutdown(event_sender, run_handle).await
@@ -5226,16 +5264,15 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars("world", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("rust", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
-        let snapshot =
-            wait_for_match(&mut snapshot_rx, Pattern::string("Search complete"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Search complete")).await?;
         assert!(
             snapshot.contains("hello rust"),
             "Preview should show replaced content 'hello rust', got:\n{snapshot}",
@@ -5243,7 +5280,7 @@ test_with_both_regex_modes!(
 
         // Confirm replacement — event loop exits with the ExitState
         send_key(KeyCode::Enter, &event_sender);
-        let exit_state = tokio::time::timeout(Duration::from_secs(1), run_handle)
+        let exit_state = tokio::time::timeout(WAIT_TIMEOUT, run_handle)
             .await
             .expect("run_handle should complete after replacement")
             .expect("run_handle should not panic")
@@ -5287,24 +5324,23 @@ test_with_both_regex_modes!(
         let (run_handle, event_sender, mut snapshot_rx) =
             build_test_runner_with_config_and_width(app_config, 50)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         send_chars(r"start.*\nend", &event_sender);
         send_key(KeyCode::Tab, &event_sender);
         send_chars("REPLACED", &event_sender);
         send_key(KeyCode::Enter, &event_sender);
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching"), 1000).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Still searching")).await?;
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 2.*Search complete"),
-            1000,
         )
         .await?;
 
         // Perform replacement
         send_key(KeyCode::Enter, &event_sender);
-        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Success!"), 2000).await?;
+        let snapshot = wait_for_match(&mut snapshot_rx, Pattern::string("Success!")).await?;
         assert_snapshot_with_filters("multiline_replacement_results_screen", snapshot);
 
         // Verify file was replaced correctly
@@ -5341,7 +5377,7 @@ test_with_both_regex_modes!(
         };
         let (run_handle, event_sender, mut snapshot_rx) = build_test_runner_with_config(config)?;
 
-        wait_for_match(&mut snapshot_rx, Pattern::string("Search text"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Search text")).await?;
 
         // Search with \n in pattern and multiline off - should show hint
         send_chars(r"foo\nbar", &event_sender);
@@ -5350,22 +5386,20 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::string(r"Search contains \n but multiline is off. Press A-m to enable."),
-            1000,
         )
         .await?;
 
         // Toggle multiline on (resets hint), then off again
         send_key_with_modifiers(KeyCode::Char('m'), KeyModifiers::ALT, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: ON")).await?;
         send_key_with_modifiers(KeyCode::Char('m'), KeyModifiers::ALT, &event_sender);
-        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: OFF"), 100).await?;
+        wait_for_match(&mut snapshot_rx, Pattern::string("Multiline: OFF")).await?;
 
         // Go back to search fields and wait for search to complete before pressing Enter
         send_key(KeyCode::Esc, &event_sender);
         wait_for_match(
             &mut snapshot_rx,
             Pattern::regex_must_compile("Results: 0.*Search complete"),
-            1000,
         )
         .await?;
 
@@ -5374,17 +5408,16 @@ test_with_both_regex_modes!(
         wait_for_match(
             &mut snapshot_rx,
             Pattern::string(r"Search contains \n but multiline is off. Press A-m to enable."),
-            1000,
         )
         .await?;
 
         // Go back to search fields and wait for previous hint toast to be dismissed
         send_key(KeyCode::Esc, &event_sender);
-        let snapshot = get_snapshot_after_wait(&mut snapshot_rx, 6000).await?;
-        assert!(
-            !snapshot.contains(r"Search contains \n but multiline is off"),
-            "Hint toast should have been dismissed.\nSnapshot:\n{snapshot}"
-        );
+        wait_for_no_match(
+            &mut snapshot_rx,
+            Pattern::string(r"Search contains \n but multiline is off"),
+        )
+        .await?;
 
         // Search a third time without toggling - hint should NOT appear again
         send_key(KeyCode::Enter, &event_sender);
@@ -5392,8 +5425,7 @@ test_with_both_regex_modes!(
         // Wait for search to complete and verify the hint is not in the snapshot
         let snapshot = wait_for_match(
             &mut snapshot_rx,
-            Pattern::regex_must_compile("Results: 0.*Search complete"),
-            1000,
+            Pattern::regex_must_compile(r"Search complete(.|\n)*back to search fields"),
         )
         .await?;
         assert!(
