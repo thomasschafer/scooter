@@ -31,7 +31,7 @@ You can use custom themes for syntax highlighting (see [here](#syntax_highlighti
 
 A set of keymappings will be shown at the bottom of the window: these vary slightly depending on the screen you're on.
 
-When searching through files, scooter respects both `.gitignore` and `.ignore` files.
+When searching through files, scooter respects both `.gitignore` and `.ignore` files. To include ignored files, use the `--no-ignore` flag, or hit `alt-i` when already running.
 
 You can add capture groups to the search regex and use them in the replacement string: for instance, if you use `(\d) - (\w+)` for the search text and `($2) "$1"` as the replacement, then `9 - foo` would be replaced with `(foo) "9"`.
 
@@ -39,7 +39,7 @@ When viewing search results, you can open the selected file at the relevant line
 
 By default, scooter uses a regex engine that supports only a subset of features to maximise performance. To use the full range of regex features, such as negative lookahead, start scooter with the `-a` (`--advanced-regex`) flag.
 
-Hidden files (such as those starting with a `.`) are ignored by default, but can be included by using the `--hidden` flag.
+Hidden files (such as those starting with a `.`) are ignored by default, but can be included by using the `--hidden` flag. To search a directory that is both hidden and ignored, such as `.venv`, use `--hidden --no-ignore`.
 
 
 ## Usage
@@ -315,6 +315,7 @@ show_help_menu = "C-h"  # Show the help menu containing keymaps
 [keys.search]
 toggle_preview_wrapping = "C-l"            # Toggle wrapping of lines that don't fit within the width of the preview
 toggle_hidden_files = "C-t"                # Toggle inclusion of hidden files and directories, such as those whose name starts with a dot (.)
+toggle_ignored_files = "A-i"               # Toggle inclusion of files and directories excluded by ignore files, such as `.gitignore` and `.ignore`
 toggle_multiline = "A-m"                   # Toggle multiline search mode, which allows patterns to match across line boundaries
 toggle_interpret_escape_sequences = "A-e"  # Toggle interpretation of escape sequences in replacement text (\n becomes newline, \t becomes tab, \\ becomes backslash)
 

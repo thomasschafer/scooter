@@ -37,6 +37,10 @@ struct Args {
     #[arg(short = '.', long, action = clap::ArgAction::SetTrue)]
     hidden: bool,
 
+    /// Include files and directories excluded by ignore files, such as `.gitignore` and `.ignore`
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    no_ignore: bool,
+
     /// Include `.git` folders (both at the root and in subdirectories)
     #[arg(long, action = clap::ArgAction::SetTrue)]
     include_git_folders: bool,
@@ -200,6 +204,9 @@ fn validate_stdin_usage(args: &Args, stdin_content: Option<&str>) -> anyhow::Res
         if args.hidden {
             bail!("Cannot use --hidden flag when processing stdin");
         }
+        if args.no_ignore {
+            bail!("Cannot use --no-ignore flag when processing stdin");
+        }
         if args.include_git_folders {
             bail!("Cannot use --include-git-folders flag when processing stdin");
         }
@@ -233,6 +240,7 @@ impl<'a> TryFrom<&'a Args> for AppConfig<'a> {
             search_field_values: args.into(),
             app_run_config: AppRunConfig {
                 include_hidden: args.hidden,
+                include_ignored: args.no_ignore,
                 include_git_folders: args.include_git_folders,
                 advanced_regex: args.advanced_regex,
                 multiline: args.multiline,
@@ -312,6 +320,7 @@ fn dir_config_from_args(args: &Args) -> DirConfig<'_> {
         include_globs: args.files_to_include.as_deref(),
         exclude_globs: args.files_to_exclude.as_deref(),
         include_hidden: args.hidden,
+        include_ignored: args.no_ignore,
         include_git_folders: args.include_git_folders,
         directory: args.directory.clone(),
     }
@@ -343,6 +352,7 @@ mod tests {
         Args {
             directory: env::current_dir().unwrap(),
             hidden: false,
+            no_ignore: false,
             include_git_folders: false,
             log_level: LevelFilter::Info,
             advanced_regex: false,
@@ -546,6 +556,20 @@ mod tests {
         assert!(config.app_run_config.immediate_search);
         assert!(config.app_run_config.immediate_replace);
         assert!(config.app_run_config.print_results);
+    }
+
+    #[test]
+    fn test_no_ignore_includes_ignored_files() {
+        for no_ignore in [false, true] {
+            let args = Args {
+                no_ignore,
+                ..default_args()
+            };
+            let config = AppConfig::try_from(&args).unwrap();
+
+            assert_eq!(config.app_run_config.include_ignored, no_ignore);
+            assert_eq!(dir_config_from_args(&args).include_ignored, no_ignore);
+        }
     }
 
     #[test]
