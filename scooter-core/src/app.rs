@@ -1986,6 +1986,12 @@ impl<'a> App {
                                 search_fields_state.focussed_section
                             );
                         }
+                        // An invalid immediate search focuses results without creating a search.
+                        if search_fields_state.search_state.is_none()
+                            && command != CommandSearchFocusResults::BackToFields
+                        {
+                            return EventHandlingResult::None;
+                        }
                         self.handle_command_search_results(command)
                     }
                 }
@@ -2323,6 +2329,13 @@ impl<'a> App {
                         }
                     }
                     FocussedSection::SearchResults => {
+                        // Pair optional shortcuts with movement so they don't push other help rows off screen.
+                        let with_toggle =
+                            |(key, label, show), toggle: Option<&KeyEvent>, both| match toggle {
+                                Some(toggle) => (format!("{key}/<{toggle}>"), both, show),
+                                None => (key, label, show),
+                            };
+                        let results = &self.config.keys.search.results;
                         keys.extend([
                             keymap!(
                                 search.results.toggle_selected_inclusion,
@@ -2354,8 +2367,16 @@ impl<'a> App {
                                 "back to search fields",
                                 Show::Both,
                             ),
-                            keymap!(search.results.move_down, "down", Show::FullOnly),
-                            keymap!(search.results.move_up, "up", Show::FullOnly),
+                            with_toggle(
+                                keymap!(search.results.move_down, "down", Show::FullOnly),
+                                results.toggle_and_move_down.first(),
+                                "down / toggle and move down",
+                            ),
+                            with_toggle(
+                                keymap!(search.results.move_up, "up", Show::FullOnly),
+                                results.toggle_and_move_up.first(),
+                                "up / toggle and move up",
+                            ),
                             keymap!(
                                 search.results.move_up_half_page,
                                 "up half a page",
@@ -2379,21 +2400,6 @@ impl<'a> App {
                             keymap!(search.results.move_top, "jump to top", Show::FullOnly),
                             keymap!(search.results.move_bottom, "jump to bottom", Show::FullOnly),
                         ]);
-                        let results = &self.config.keys.search.results;
-                        if !results.toggle_and_move_down.is_empty() {
-                            keys.push(keymap!(
-                                search.results.toggle_and_move_down,
-                                "toggle and move down",
-                                Show::FullOnly,
-                            ));
-                        }
-                        if !results.toggle_and_move_up.is_empty() {
-                            keys.push(keymap!(
-                                search.results.toggle_and_move_up,
-                                "toggle and move up",
-                                Show::FullOnly,
-                            ));
-                        }
                         if self.search_has_completed() {
                             keys.push(keymap!(
                                 search.results.trigger_replacement,
@@ -2783,26 +2789,61 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_toggle_and_move_bindings() {
-        let config = toml::from_str(
+    fn toggle_and_move_config() -> Config {
+        toml::from_str(
             r#"
 [keys.search.results]
 toggle_and_move_down = "x"
 toggle_and_move_up = "z"
 "#,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_toggle_and_move_after_invalid_immediate_search() {
+        let mut app = App::new(
+            InputSource::Directory(std::env::current_dir().unwrap()),
+            &SearchFieldValues {
+                search: crate::fields::FieldValue::new("[", true),
+                ..SearchFieldValues::default()
+            },
+            AppRunConfig {
+                immediate_search: true,
+                ..AppRunConfig::default()
+            },
+            toggle_and_move_config(),
+        )
         .unwrap();
+        for key in ['x', 'z'] {
+            let result =
+                app.handle_key_event(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(matches!(result, EventHandlingResult::None));
+        }
+        app.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let fields = app.ui_state.current_screen.unwrap_search_fields_state_mut();
+        assert!(matches!(
+            fields.focussed_section,
+            FocussedSection::SearchFields
+        ));
+    }
+
+    #[test]
+    fn test_toggle_and_move_bindings() {
         let mut app = App::new(
             InputSource::Directory(std::env::current_dir().unwrap()),
             &SearchFieldValues::default(),
             AppRunConfig::default(),
-            config,
+            toggle_and_move_config(),
         )
         .unwrap();
         let fields = app.ui_state.current_screen.unwrap_search_fields_state_mut();
         fields.focussed_section = FocussedSection::SearchResults;
         fields.search_state = Some(build_test_search_state(3));
+
+        let help = app.keymaps_all();
+        assert!(help.contains(&("<j>/<x>".into(), "down / toggle and move down".into())));
+        assert!(help.contains(&("<k>/<z>".into(), "up / toggle and move up".into())));
 
         for (key, position, included) in [
             ('x', 1, [false, true, true]),
@@ -2810,6 +2851,9 @@ toggle_and_move_up = "z"
             ('z', 2, [true, false, true]),
             ('x', 0, [true, false, false]),
             (' ', 0, [false, false, false]),
+            ('v', 0, [false, false, false]),
+            ('j', 1, [false, false, false]),
+            ('x', 2, [true, true, false]),
         ] {
             app.handle_key_event(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
             let state = app.get_search_state_unwrap();
