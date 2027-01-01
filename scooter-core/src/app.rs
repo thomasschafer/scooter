@@ -1829,12 +1829,20 @@ impl<'a> App {
                 }
                 EventHandlingResult::Rerender
             }
-            CommandSearchFocusResults::MoveDown => {
-                self.get_search_state_unwrap().move_selected_down();
+            CommandSearchFocusResults::MoveDown | CommandSearchFocusResults::ToggleAndMoveDown => {
+                let state = self.get_search_state_unwrap();
+                if event == CommandSearchFocusResults::ToggleAndMoveDown {
+                    state.toggle_selected_inclusion();
+                }
+                state.move_selected_down();
                 EventHandlingResult::Rerender
             }
-            CommandSearchFocusResults::MoveUp => {
-                self.get_search_state_unwrap().move_selected_up();
+            CommandSearchFocusResults::MoveUp | CommandSearchFocusResults::ToggleAndMoveUp => {
+                let state = self.get_search_state_unwrap();
+                if event == CommandSearchFocusResults::ToggleAndMoveUp {
+                    state.toggle_selected_inclusion();
+                }
+                state.move_selected_up();
                 EventHandlingResult::Rerender
             }
             CommandSearchFocusResults::MoveDownHalfPage => {
@@ -2371,6 +2379,21 @@ impl<'a> App {
                             keymap!(search.results.move_top, "jump to top", Show::FullOnly),
                             keymap!(search.results.move_bottom, "jump to bottom", Show::FullOnly),
                         ]);
+                        let results = &self.config.keys.search.results;
+                        if !results.toggle_and_move_down.is_empty() {
+                            keys.push(keymap!(
+                                search.results.toggle_and_move_down,
+                                "toggle and move down",
+                                Show::FullOnly,
+                            ));
+                        }
+                        if !results.toggle_and_move_up.is_empty() {
+                            keys.push(keymap!(
+                                search.results.toggle_and_move_up,
+                                "toggle and move up",
+                                Show::FullOnly,
+                            ));
+                        }
                         if self.search_has_completed() {
                             keys.push(keymap!(
                                 search.results.trigger_replacement,
@@ -2758,6 +2781,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![] as Vec<bool>
         );
+    }
+
+    #[test]
+    fn test_toggle_and_move_bindings() {
+        let config = toml::from_str(
+            r#"
+[keys.search.results]
+toggle_and_move_down = "x"
+toggle_and_move_up = "z"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(
+            InputSource::Directory(std::env::current_dir().unwrap()),
+            &SearchFieldValues::default(),
+            AppRunConfig::default(),
+            config,
+        )
+        .unwrap();
+        let fields = app.ui_state.current_screen.unwrap_search_fields_state_mut();
+        fields.focussed_section = FocussedSection::SearchResults;
+        fields.search_state = Some(build_test_search_state(3));
+
+        for (key, position, included) in [
+            ('x', 1, [false, true, true]),
+            ('z', 0, [false, false, true]),
+            ('z', 2, [true, false, true]),
+            ('x', 0, [true, false, false]),
+            (' ', 0, [false, false, false]),
+        ] {
+            app.handle_key_event(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            let state = app.get_search_state_unwrap();
+            assert_eq!(state.primary_selected_pos(), position);
+            for (result, expected) in state.results.iter().zip(included) {
+                assert_eq!(result.search_result.included, expected);
+            }
+        }
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub(crate) enum CommandSearchFocusResults {
     MoveBottom,
 
     ToggleSelectedInclusion,
+    ToggleAndMoveDown,
+    ToggleAndMoveUp,
     ToggleAllSelected,
     ToggleMultiselectMode,
 
@@ -195,6 +197,14 @@ impl KeyMap {
                 (
                     toggle_selected_inclusion,
                     CommandSearchFocusResults::ToggleSelectedInclusion
+                ),
+                (
+                    toggle_and_move_down,
+                    CommandSearchFocusResults::ToggleAndMoveDown
+                ),
+                (
+                    toggle_and_move_up,
+                    CommandSearchFocusResults::ToggleAndMoveUp
                 ),
                 (
                     toggle_all_selected,
