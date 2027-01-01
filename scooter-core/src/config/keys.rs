@@ -234,6 +234,10 @@ pub struct KeysSearchFocusResults {
 
     /// Toggle whether the currently highlighted result will be replaced or ignored
     pub toggle_selected_inclusion: Keys,
+    /// Toggle the selected results, then move down
+    pub toggle_and_move_down: Keys,
+    /// Toggle the selected results, then move up
+    pub toggle_and_move_up: Keys,
     /// Toggle whether all results will be replaced or ignored
     pub toggle_all_selected: Keys,
     /// Toggle whether multiselect mode is enabled
@@ -277,6 +281,8 @@ impl Default for KeysSearchFocusResults {
             move_bottom: keys![KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE)],
 
             toggle_selected_inclusion: keys![KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE)],
+            toggle_and_move_down: keys![],
+            toggle_and_move_up: keys![],
             toggle_all_selected: keys![KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)],
             toggle_multiselect_mode: keys![KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE)],
 
